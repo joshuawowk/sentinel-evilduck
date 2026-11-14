@@ -87,7 +87,14 @@ class SerialLink:
 
 class TcpLink:
     def __init__(self, host, port, password):
-        self.s = socket.create_connection((host, port), timeout=5)
+        for attempt in range(3):
+            try:
+                self.s = socket.create_connection((host, port), timeout=5)
+                break
+            except (TimeoutError, ConnectionRefusedError, OSError):
+                if attempt == 2:
+                    raise
+                time.sleep(1)
         self.s.settimeout(0.05)
         self.pending = b""
         if password is not None:
