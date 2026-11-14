@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""Mock Sentinel KVM device: implements docs/kvm/protocol.md without hardware.
+
+    python3 tools/kvm_mock.py [--host 127.0.0.1] [--port 8080] [--password test1234] [--fps 10]
+
+Serves apps/kvm/web/index.html at / (gzip-encoded, read on every request so edits show
+without a restart) and cycles apps/kvm/assets/test{1,2,3}.jpg as the video source.
+
+stdout carries one JSON line per received input message (key/abs/rel/type/release/consumer/
+system), exactly as received. Everything else is logged to stderr.
+
+Mock-only endpoints (no auth):
+    GET  /mock/events   {"events": [...input messages in arrival order...],
+                         "internal": [...things the mock did on its own, e.g. liveness releases...]}
+    POST /mock/clear    forget both lists
+
+Flow control note: an `ack` with sequence N is read as cumulative (it clears N and every
+older outstanding frame), as protocol.md says.
+
+H.264: at startup ffmpeg encodes the three test cards (2 s each, one GOP each) into a looping
+1280x720 Constrained Baseline stream, split into Annex B access units. A client that sends
+{"t":"video","codec":"h264"} gets them as format 2 (key) / 3, in order, window 4. When its window
+is full the mock skips and, as soon as there is room again, restarts the loop from its key frame
+(the stand-in for "ask the encoder for a key frame at once"). Sequence numbers stay the source's.
+Without ffmpeg the mock runs JPEG-only and answers codec "h264" with an error message.
+"""
+import argparse
+import asyncio
+import gzip
+import json
+import secrets
+import shutil
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from aiohttp import WSMsgType, web
+
+ROOT = Path(__file__).resolve().parent.parent
+INDEX = ROOT / "apps/kvm/web/index.html"
+ASSETS = [ROOT / f"apps/kvm/assets/test{i}.jpg" for i in (1, 2, 3)]
+
+SESSION_IDLE_S = 24 * 3600
+MAX_SESSIONS = 8
+LOGIN_FAILS = 5
+LOGIN_WINDOW_S = 60
+MAX_UNACKED = 2
+MAX_UNACKED_H264 = 4
+SILENT_RELEASE_S = 5
+SILENT_CLOSE_S = 15
+INPUT_TYPES = {"key", "abs", "rel", "type", "release", "consumer", "system"}
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+def jpeg_size(data):
+    """Width/height from the first SOFn marker."""
+    i = 2
+    while i + 9 < len(data):
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        m = data[i + 1]
+        if m in (0xD8, 0x01) or 0xD0 <= m <= 0xD7 or m == 0xFF:
+            i += 2 if m != 0xFF else 1
+            continue
+        if 0xC0 <= m <= 0xCF and m not in (0xC4, 0xC8, 0xCC):
+            h, w = struct.unpack(">HH", data[i + 5:i + 9])
+            return w, h
+        i += 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
+    raise ValueError("no SOF marker")
+
+
+def split_annexb(data):
+    """Annex B byte stream -> list of access units (bytes). With aud=1 each AU starts with an AUD NAL."""
+    starts = []
+    i = data.find(b"\x00\x00\x01")
+    while i >= 0:
+        starts.append(i - 1 if i > 0 and data[i - 1] == 0 else i)
+        i = data.find(b"\x00\x00\x01", i + 3)
+    aus, cur = [], None
+    for k, st in enumerate(starts):
+        end = starts[k + 1] if k + 1 < len(starts) else len(data)
+        nal_hdr = data[data.find(b"\x01", st, st + 4) + 1]
+        if (nal_hdr & 0x1F) == 9:        # AUD: a new access unit begins
+            if cur is not None:
+                aus.append(bytes(cur))
+            cur = bytearray()
+        if cur is not None:
+            cur += data[st:end]
+    if cur:
+        aus.append(bytes(cur))
+    return aus
+
+
+def nal_types(au):
+    out, i = [], au.find(b"\x00\x00\x01")
+    while i >= 0 and i + 3 < len(au):
+        out.append(au[i + 3] & 0x1F)
+        i = au.find(b"\x00\x00\x01", i + 3)
+    return out
+
+
+def encode_h264(ffmpeg, fps):
+    """Encode the test cards with ffmpeg. Returns [(is_key, au_bytes)] or raises."""
+    gop = max(1, round(2 * fps))
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin"]
+    for a in ASSETS:
+        cmd += ["-loop", "1", "-framerate", str(fps), "-t", "2", "-i", str(a)]
+    cmd += ["-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0,scale=1280:720,format=yuv420p",
+            "-r", str(fps), "-c:v", "libx264", "-profile:v", "baseline", "-level", "3.1", "-bf", "0",
+            "-g", str(gop), "-keyint_min", str(gop), "-sc_threshold", "0", "-preset", "veryfast",
+            "-x264-params", "aud=1:repeat-headers=1", "-f", "h264", "-"]
+    r = subprocess.run(cmd, capture_output=True, timeout=120)
+    if r.returncode != 0 or not r.stdout:
+        raise RuntimeError(r.stderr.decode(errors="replace").strip() or f"ffmpeg exit {r.returncode}")
+    aus = split_annexb(r.stdout)
+    out = [(5 in nal_types(a), a) for a in aus]
+    if not out or not out[0][0]:
+        raise RuntimeError("encoded stream does not start with a key frame")
+    return out
+
+
+def is_int(v, lo, hi):
+    return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
+
+
+def validate(m):
+    """Return an error string for a malformed input message, else None."""
+    t = m["t"]
+    if t == "key":
+        if not (is_int(m.get("u"), 0, 255) and isinstance(m.get("d"), bool)):
+            return "key needs u (0-255) and d (bool)"
+    elif t == "abs":
+        if not (is_int(m.get("x"), 0, 32767) and is_int(m.get("y"), 0, 32767)):
+            return "abs x/y out of range 0..32767"
+    elif t == "rel":
+        if not (is_int(m.get("dx"), -32767, 32767) and is_int(m.get("dy"), -32767, 32767)):
+            return "rel dx/dy out of range"
+    if t in ("abs", "rel"):
+        for k, lo, hi in (("b", 0, 31), ("w", -127, 127), ("h", -127, 127)):
+            if k in m and not is_int(m[k], lo, hi):
+                return f"{t} {k} out of range"
+    elif t == "type":
+        if not isinstance(m.get("s"), str) or len(m["s"]) > 4096:
+            return "type needs s (string, max 4096)"
+    elif t == "consumer":
+        if not is_int(m.get("u"), 0, 0xFFFF):
+            return "consumer needs u"
+    elif t == "system":
+        if m.get("a") not in ("power", "sleep", "wake"):
+            return "system a must be power, sleep or wake"
+    return None
+
+
+class Mock:
+    def __init__(self, args):
+        self.password = args.password
+        self.fps = args.fps
+        self.sessions = {}          # token -> last used (monotonic)
+        self.fails = []             # monotonic times of wrong passwords
+        self.locked_until = 0.0
+        self.clients = set()
+        self.events = []
+        self.internal = []
+        self.h264 = []
+        try:
+            self.h264 = encode_h264(args.ffmpeg, self.fps)
+            keys = sum(1 for k, _ in self.h264 if k)
+            log(f"H.264: {len(self.h264)} access units, {keys} key frames, "
+                f"{sum(len(a) for _, a in self.h264) // 1024} KiB per loop")
+        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+            log(f"H.264 disabled, running JPEG-only: {e}")
+        self.frames = [p.read_bytes() for p in ASSETS]
+        self.sizes = [jpeg_size(f) for f in self.frames]
+        self.seq = 0
+        self.latest = None          # (seq, jpeg, w, h, capture_ms)
+        self.sent = []              # (monotonic, bytes) over the last 3 s, for kbps
+        self.t0 = time.monotonic()
+        self.leds = {"num": False, "caps": False, "scroll": False}
+
+    # -- sessions ------------------------------------------------------------
+    def session_ok(self, request):
+        tok = request.cookies.get("skvm")
+        now = time.monotonic()
+        last = self.sessions.get(tok)
+        if last is None:
+            return False
+        if now - last > SESSION_IDLE_S:
+            del self.sessions[tok]
+            return False
+        self.sessions[tok] = now
+        return True
+
+    # -- status --------------------------------------------------------------
+    def video_status(self):
+        now = time.monotonic()
+        self.sent = [(t, n) for t, n in self.sent if now - t < 3]
+        kbps = sum(n for _, n in self.sent) * 8 / 1000 / 3 if self.sent else 0
+        w, h = self.sizes[self.seq % len(self.sizes)]
+        return {"source": "test", "w": w, "h": h, "fps": round(self.fps, 1),
+                "kbps": int(kbps), "device": "mock test cards"}
+
+    def usb_status(self):
+        return {"mode": "hid", "attached": True, "suspended": False, "leds": dict(self.leds)}
+
+    def status(self):
+        return {"app": "Sentinel KVM (mock)", "version": "mock", "host": "sentinel-kvm-mock",
+                "uptime_s": int(time.monotonic() - self.t0),
+                "video": self.video_status(), "usb": self.usb_status(),
+                "wifi": {"ssid": "mock-net", "rssi": -48, "ip": "127.0.0.1"},
+                "clients": len(self.clients)}
+
+    # -- recording -----------------------------------------------------------
+    def record(self, m):
+        self.events.append(m)
+        print(json.dumps(m, separators=(",", ":")), flush=True)
+        if m["t"] == "key" and m.get("d") is True and m.get("u") in (0x39, 0x53, 0x47):
+            name = {0x39: "caps", 0x53: "num", 0x47: "scroll"}[m["u"]]
+            self.leds[name] = not self.leds[name]
+
+
+class Client:
+    def __init__(self, ws):
+        self.ws = ws
+        self.lock = asyncio.Lock()
+        self.video = True
+        self.codec = "jpeg"
+        self.pos = 0                # H.264: next access unit of the loop
+        self.skipping = True        # H.264: waiting to restart at a key frame
+        self.unacked = []
+        self.last_rx = time.monotonic()
+        self.released = False
+
+    async def send_json(self, obj):
+        async with self.lock:
+            await self.ws.send_str(json.dumps(obj, separators=(",", ":")))
+
+    async def send_bytes(self, data):
+        async with self.lock:
+            await self.ws.send_bytes(data)
+
+
+def json_resp(obj, status=200, **kw):
+    return web.json_response(obj, status=status, **kw)
+
+
+def need_login():
+    return json_resp({"ok": False, "error": "login required"}, 401)
+
+
+# -- handlers ----------------------------------------------------------------
+async def h_index(request):
+    try:
+        body = INDEX.read_bytes()
+    except OSError:
+        return web.Response(status=404, text=f"{INDEX} not found\n")
+    return web.Response(body=gzip.compress(body, 6), content_type="text/html", charset="utf-8",
+                        headers={"Content-Encoding": "gzip", "Cache-Control": "no-store"})
+
+
+async def h_login(request):
+    m = request.app["mock"]
+    now = time.monotonic()
+    if now < m.locked_until:
+        return json_resp({"ok": False, "error": "too many attempts"}, 429,
+                         headers={"Retry-After": str(int(m.locked_until - now) + 1)})
+    try:
+        pw = (await request.json()).get("password")
+    except Exception:
+        pw = None
+    if not isinstance(pw, str) or not secrets.compare_digest(pw.encode(), m.password.encode()):
+        m.fails = [t for t in m.fails if now - t < LOGIN_WINDOW_S] + [now]
+        if len(m.fails) >= LOGIN_FAILS:
+            m.locked_until = now + 60
+            m.fails = []
+        return json_resp({"ok": False, "error": "wrong password"}, 401)
+    m.fails = []
+    while len(m.sessions) >= MAX_SESSIONS:
+        del m.sessions[min(m.sessions, key=m.sessions.get)]
+    tok = secrets.token_hex(16)
+    m.sessions[tok] = now
+    resp = json_resp({"ok": True})
+    resp.set_cookie("skvm", tok, path="/", httponly=True, samesite="Strict")
+    return resp
+
+
+async def h_logout(request):
+    # Mock reading: logout works with or without a session and always answers 200.
+    tok = request.cookies.get("skvm")
+    request.app["mock"].sessions.pop(tok, None)
+    resp = json_resp({"ok": True})
+    resp.del_cookie("skvm", path="/")
+    return resp
+
+
+async def h_status(request):
+    m = request.app["mock"]
+    if not m.session_ok(request):
+        return need_login()
+    return json_resp(m.status())
+
+
+async def h_snapshot(request):
+    m = request.app["mock"]
+    if not m.session_ok(request):
+        return need_login()
+    if m.latest is None:
+        return web.Response(status=503, text="no frame yet\n")
+    return web.Response(body=m.latest[1], content_type="image/jpeg")
+
+
+async def h_stream(request):
+    m = request.app["mock"]
+    if not m.session_ok(request):
+        return need_login()
+    resp = web.StreamResponse(headers={
+        "Content-Type": "multipart/x-mixed-replace; boundary=frame",
+        "Cache-Control": "no-store"})
+    await resp.prepare(request)
+    last = -1
+    try:
+        while True:
+            lat = m.latest
+            if lat is not None and lat[0] != last:
+                last = lat[0]
+                await resp.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                 + str(len(lat[1])).encode() + b"\r\n\r\n" + lat[1] + b"\r\n")
+            await asyncio.sleep(0.5 / m.fps)
+    except (ConnectionResetError, asyncio.CancelledError, RuntimeError):
+        pass
+    return resp
+
+
+async def h_ws(request):
+    m = request.app["mock"]
+    if not m.session_ok(request):
+        return need_login()
+    origin = request.headers.get("Origin")
+    host = request.headers.get("Host")
+    if not origin or "://" not in origin or origin.split("://", 1)[1].rstrip("/") != host:
+        return json_resp({"ok": False, "error": "bad origin"}, 403)
+
+    ws = web.WebSocketResponse(max_msg_size=64 * 1024)
+    await ws.prepare(request)
+    c = Client(ws)
+    m.clients.add(c)
+    log(f"ws connect ({len(m.clients)} clients)")
+    watchdog = asyncio.create_task(watch(m, c))
+    try:
+        await c.send_json({"t": "hello", "version": "mock", "video": m.video_status(),
+                           "usb": m.usb_status()})
+        async for msg in ws:
+            c.last_rx = time.monotonic()
+            c.released = False
+            if msg.type != WSMsgType.TEXT:
+                continue
+            try:
+                d = json.loads(msg.data)
+            except ValueError:
+                continue
+            if not isinstance(d, dict) or not isinstance(d.get("t"), str):
+                continue
+            await on_message(m, c, d)
+    except (ConnectionResetError, asyncio.CancelledError):
+        pass
+    finally:
+        watchdog.cancel()
+        m.clients.discard(c)
+        log(f"ws gone ({len(m.clients)} clients)")
+    return ws
+
+
+async def on_message(m, c, d):
+    t = d["t"]
+    if t == "ping":
+        await c.send_json({"t": "pong", "id": d.get("id")})
+    elif t == "ack":
+        seq = d.get("seq")
+        if is_int(seq, 0, 0xFFFFFFFF):
+            c.unacked = [s for s in c.unacked if s > seq]
+    elif t == "video":
+        if "on" in d:
+            c.video = bool(d["on"])
+        codec = d.get("codec")
+        if codec is not None:
+            if codec == "jpeg" or (codec == "h264" and m.h264):
+                c.codec = codec
+            else:
+                await c.send_json({"t": "error", "msg": "codec not available: " + str(codec)})
+        c.unacked = []
+        c.pos = 0
+        c.skipping = True       # H.264 restarts at a key frame
+    elif t in INPUT_TYPES:
+        m.record(d)          # log everything received, valid or not
+        err = validate(d)
+        if err:
+            await c.send_json({"t": "error", "msg": err})
+
+
+async def watch(m, c):
+    """Liveness: release everything after 5 s of silence, close after 15 s."""
+    while True:
+        await asyncio.sleep(0.5)
+        idle = time.monotonic() - c.last_rx
+        if idle > SILENT_CLOSE_S:
+            log("closing silent client")
+            await c.ws.close()
+            return
+        if idle > SILENT_RELEASE_S and not c.released:
+            c.released = True
+            m.internal.append({"t": "auto_release", "idle_s": round(idle, 1)})
+            log("silent client: releasing all keys and buttons")
+
+
+async def video_task(app):
+    m = app["mock"]
+    period = 1.0 / m.fps
+    nxt = time.monotonic()
+    try:
+        while True:
+            m.seq += 1
+            i = m.seq % len(m.frames)
+            w, h = m.sizes[i]
+            jpeg = m.frames[i]
+            cap_ms = int((time.monotonic() - m.t0) * 1000) & 0xFFFFFFFF
+            m.latest = (m.seq, jpeg, w, h, cap_ms)
+            pkt = struct.pack("<BBHHHII", 1, 1, w, h, 0, m.seq, cap_ms) + jpeg
+            for c in list(m.clients):
+                if not c.video:
+                    continue
+                out = None
+                if c.codec == "h264":
+                    if c.skipping and len(c.unacked) < MAX_UNACKED_H264:
+                        c.pos, c.skipping = 0, False     # restart at the loop's key frame
+                    if not c.skipping and len(c.unacked) >= MAX_UNACKED_H264:
+                        c.skipping = True                 # too slow: skip until a key frame
+                    if not c.skipping:
+                        key, au = m.h264[c.pos]
+                        c.pos = (c.pos + 1) % len(m.h264)
+                        out = struct.pack("<BBHHHII", 1, 2 if key else 3, 1280, 720, 0, m.seq, cap_ms) + au
+                elif len(c.unacked) < MAX_UNACKED:
+                    out = pkt
+                if out is not None:
+                    c.unacked.append(m.seq)
+                    m.sent.append((time.monotonic(), len(out)))
+                    try:
+                        await asyncio.wait_for(c.send_bytes(out), 2)
+                    except Exception:
+                        c.skipping = True
+            nxt += period
+            await asyncio.sleep(max(0, nxt - time.monotonic()))
+    except asyncio.CancelledError:
+        pass
+
+
+async def status_task(app):
+    m = app["mock"]
+    try:
+        while True:
+            await asyncio.sleep(1)
+            msg = dict(m.status(), t="status")
+            for c in list(m.clients):
+                try:
+                    await asyncio.wait_for(c.send_json(msg), 2)
+                except Exception:
+                    pass
+    except asyncio.CancelledError:
+        pass
+
+
+async def start_tasks(app):
+    app["tasks"] = [asyncio.create_task(video_task(app)), asyncio.create_task(status_task(app))]
+
+
+async def stop_tasks(app):
+    for t in app["tasks"]:
+        t.cancel()
+    await asyncio.gather(*app["tasks"], return_exceptions=True)
+
+
+async def h_events(request):
+    m = request.app["mock"]
+    return json_resp({"events": m.events, "internal": m.internal})
+
+
+async def h_clear(request):
+    m = request.app["mock"]
+    m.events.clear()
+    m.internal.clear()
+    return json_resp({"ok": True})
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--password", default="test1234")
+    ap.add_argument("--fps", type=float, default=10.0)
+    ap.add_argument("--ffmpeg", default="ffmpeg", help="ffmpeg binary for the H.264 test stream")
+    args = ap.parse_args()
+    if args.fps <= 0:
+        ap.error("--fps must be positive")
+    app = web.Application()
+    app["mock"] = Mock(args)
+    app.add_routes([
+        web.get("/", h_index),
+        web.post("/api/login", h_login),
+        web.post("/api/logout", h_logout),
+        web.get("/api/status", h_status),
+        web.get("/snapshot.jpg", h_snapshot),
+        web.get("/stream.mjpeg", h_stream),
+        web.get("/ws", h_ws),
+        web.get("/mock/events", h_events),
+        web.post("/mock/clear", h_clear),
+    ])
+    app.on_startup.append(start_tasks)
+    app.on_cleanup.append(stop_tasks)
+    log(f"Sentinel KVM mock on http://{args.host}:{args.port}/  password={args.password!r}")
+    web.run_app(app, host=args.host, port=args.port, print=None, shutdown_timeout=1)
+
+
+if __name__ == "__main__":
+    main()
