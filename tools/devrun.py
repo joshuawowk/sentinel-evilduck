@@ -110,13 +110,23 @@ def main():
                 app_id = find_id(name)
                 fresh = True
         print(f"== {name} is #{app_id}; starting it", file=sys.stderr)
-        sctl("raw", f"boot {app_id}", check=False)
+        # Answer the app's console at once. An app may take USB-C over after a short start-up
+        # grace unless a console command arrives first (the KVM becomes the target's keyboard
+        # 4 s after starting), and sentinelctl's "boot" only returns after its reply timeout,
+        # which is longer. So it runs in the background while sappctl claims the console.
+        here = os.path.dirname(os.path.abspath(__file__))
+        ctl = [sys.executable, os.path.join(here, "sappctl.py")]
+        boot = subprocess.Popen([sys.executable, SCTL, "raw", f"boot {app_id}"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.0)                 # the boot command goes out before anything else
+        w = subprocess.run(ctl + ["wait", "20"], capture_output=True, text=True)
+        boot.kill()
+        boot.wait()
+        if w.returncode:
+            print("== the app did not answer on USB (it may have taken USB-C over)", file=sys.stderr)
         env["SAPP_APP_ID"] = app_id
         ssid, psk = os.environ.get("WIFI_SSID"), os.environ.get("WIFI_PSK")
         if ssid and psk:
-            here = os.path.dirname(os.path.abspath(__file__))
-            ctl = [sys.executable, os.path.join(here, "sappctl.py")]
-            subprocess.run(ctl + ["wait", "30"], capture_output=True)
             st = subprocess.run(ctl + ["--timeout", "10", "cmd", "wifi"], text=True, capture_output=True).stdout
             if fresh or f'ssid "{ssid}"' not in st:
                 q = psk.replace("\\", "\\\\").replace('"', '\\"')

@@ -344,7 +344,9 @@ async def run(base, password, skip_input, destructive=False):
         report("every H.264 frame: start code, key frames carry 7/8/5, others no IDR, size multiple of 16",
                not wrong, repr(wrong[:2]))
         seqs = [hdr[5] for _, hdr, _ in h]
-        arrivals = [ts for ts, _, _ in h]
+        # t0 (when codec=h264 was asked for) leads the arrivals, so a stall while the first
+        # frame was still on its way counts too.
+        arrivals = [t0] + [ts for ts, _, _ in h]
         gaps = [(a, b) for a, b in zip(seqs, seqs[1:]) if b != a + 1]
         # The server may skip frames only when the link stalled: it keeps the last 8 frames
         # (at most 0.5 s old) for a client that fell behind, then resyncs with a key frame.
@@ -354,7 +356,7 @@ async def run(base, password, skip_input, destructive=False):
         unexplained, stalls = [], []
         for j in range(1, len(h)):
             if seqs[j] != seqs[j - 1] + 1:
-                w = arrivals[max(0, j - 7):j]
+                w = arrivals[max(0, j - 7):j + 1]      # arrivals[j] is frame j - 1
                 pause = max((b - a for a, b in zip(w, w[1:])), default=0)
                 (stalls if pause > 0.25 else unexplained).append((seqs[j - 1], seqs[j], round(pause, 2)))
         report("with prompt acks the H.264 sequence numbers are consecutive (except after a link stall)",
