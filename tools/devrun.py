@@ -30,8 +30,25 @@ def sctl(*args, check=True, capture=False):
     return r.stdout if capture else r.returncode
 
 
+def ensure_launcher():
+    """If a Sentinel app (not the launcher) holds the console, send it back to the launcher."""
+    r = subprocess.run([sys.executable, SCTL, "raw", "info"], text=True, capture_output=True)
+    if " project " in r.stdout and "app " in r.stdout:
+        print("== an app is running; returning to the launcher", file=sys.stderr)
+        subprocess.run([sys.executable, SCTL, "raw", "launcher"], text=True, capture_output=True)
+        time.sleep(6)
+
+
 def find_id(name):
-    for line in sctl("apps", capture=True).splitlines():
+    # The launcher may still be starting (its boot banner then answers the first command).
+    for attempt in range(4):
+        r = subprocess.run([sys.executable, SCTL, "apps"], text=True, capture_output=True)
+        if r.returncode == 0:
+            break
+        time.sleep(3)
+    else:
+        sys.exit("sentinelctl apps failed: " + (r.stdout + r.stderr).strip()[-300:])
+    for line in r.stdout.splitlines():
         m = re.match(r'app (\d+) "(.*?)"', line)
         if m and m.group(2) == name:
             return m.group(1)
@@ -55,6 +72,7 @@ def main():
     print(f"== lock held after {time.time() - t0:.0f} s", file=sys.stderr)
     env = dict(os.environ, SCTL=SCTL)
     if not lock_only:
+        ensure_launcher()
         if no_install:
             name = opts[0]
             app_id = find_id(name)
