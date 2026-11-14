@@ -5,6 +5,12 @@ one hold of the shared Tab5 lock (other sessions may flash the same board). Deve
   tools/devrun.py apps/kvm/build/sentinel-kvm.bin "Sentinel KVM" -- <command...>
   tools/devrun.py --no-install "Sentinel KVM" -- <command...>     start what is installed
   tools/devrun.py --lock-only -- <command...>                      just hold the lock
+  tools/devrun.py --fresh FILE NAME -- <command...>                remove and install anew
+
+An in-place update needs room for the old and the new image; when Sentinel's pool is too
+fragmented for that, the app (only this one) is removed and installed fresh, which loses
+its settings. Set WIFI_SSID and WIFI_PSK to have Wi-Fi provisioned again after a fresh
+install.
 
 The command runs with SAPP_APP_ID set to the firmware's id and SCTL to sentinelctl.py. It
 should end by returning to the launcher (sappctl.py launcher). If the app stopped answering
@@ -63,6 +69,8 @@ def main():
     opts, cmd = argv[:i], argv[i + 1:]
     lock_only = "--lock-only" in opts
     no_install = "--no-install" in opts
+    force_fresh = "--fresh" in opts       # remove and reinstall: picks up a new partition layout
+    fresh = False
     opts = [o for o in opts if not o.startswith("--")]
 
     fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o664)
@@ -81,14 +89,37 @@ def main():
         else:
             binpath, name = opts[0], opts[1]
             app_id = find_id(name)
+            fresh = False
+            if app_id and force_fresh:
+                print(f"== --fresh: removing #{app_id}", file=sys.stderr)
+                sctl("raw", f"rm {app_id}")
+                app_id = None
             if app_id:
-                sctl("install", binpath, name, "--replace", app_id, "--force")
-            else:
+                r = subprocess.run([sys.executable, SCTL, "install", binpath, name, "--replace", app_id, "--force"],
+                                   text=True, capture_output=True)
+                sys.stderr.write(r.stdout[-400:] + r.stderr[-400:])
+                if r.returncode and "largest free block" in (r.stdout + r.stderr):
+                    print(f"== pool too fragmented for an update: removing #{app_id} and installing fresh",
+                          file=sys.stderr)
+                    sctl("raw", f"rm {app_id}")
+                    app_id = None
+                elif r.returncode:
+                    sys.exit("install failed")
+            if not app_id:
                 sctl("install", binpath, name)
                 app_id = find_id(name)
+                fresh = True
         print(f"== {name} is #{app_id}; starting it", file=sys.stderr)
         sctl("raw", f"boot {app_id}", check=False)
         env["SAPP_APP_ID"] = app_id
+        if not no_install and fresh and os.environ.get("WIFI_SSID") and os.environ.get("WIFI_PSK"):
+            here = os.path.dirname(os.path.abspath(__file__))
+            ctl = [sys.executable, os.path.join(here, "sappctl.py")]
+            subprocess.run(ctl + ["wait", "30"], capture_output=True)
+            q = os.environ["WIFI_PSK"].replace("\\", "\\\\").replace('"', '\\"')
+            r = subprocess.run(ctl + ["--timeout", "40", "cmd", "wifi", "connect", os.environ["WIFI_SSID"], f'"{q}"'],
+                               text=True, capture_output=True)
+            print("== provisioned Wi-Fi: " + (r.stdout.strip().splitlines() or ["?"])[-1], file=sys.stderr)
     rc = subprocess.run(cmd, env=env).returncode
     os.close(fd)
     return rc
