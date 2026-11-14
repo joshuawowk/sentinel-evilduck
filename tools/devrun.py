@@ -9,8 +9,8 @@ one hold of the shared Tab5 lock (other sessions may flash the same board). Deve
 
 An in-place update needs room for the old and the new image; when Sentinel's pool is too
 fragmented for that, the app (only this one) is removed and installed fresh, which loses
-its settings. Set WIFI_SSID and WIFI_PSK to have Wi-Fi provisioned again after a fresh
-install.
+its settings. Set WIFI_SSID and WIFI_PSK to have Wi-Fi provisioned whenever the app is
+not set up for that network (after a fresh install, for one).
 
 The command runs with SAPP_APP_ID set to the firmware's id and SCTL to sentinelctl.py. It
 should end by returning to the launcher (sappctl.py launcher). If the app stopped answering
@@ -112,14 +112,17 @@ def main():
         print(f"== {name} is #{app_id}; starting it", file=sys.stderr)
         sctl("raw", f"boot {app_id}", check=False)
         env["SAPP_APP_ID"] = app_id
-        if not no_install and fresh and os.environ.get("WIFI_SSID") and os.environ.get("WIFI_PSK"):
+        ssid, psk = os.environ.get("WIFI_SSID"), os.environ.get("WIFI_PSK")
+        if ssid and psk:
             here = os.path.dirname(os.path.abspath(__file__))
             ctl = [sys.executable, os.path.join(here, "sappctl.py")]
             subprocess.run(ctl + ["wait", "30"], capture_output=True)
-            q = os.environ["WIFI_PSK"].replace("\\", "\\\\").replace('"', '\\"')
-            r = subprocess.run(ctl + ["--timeout", "40", "cmd", "wifi", "connect", os.environ["WIFI_SSID"], f'"{q}"'],
-                               text=True, capture_output=True)
-            print("== provisioned Wi-Fi: " + (r.stdout.strip().splitlines() or ["?"])[-1], file=sys.stderr)
+            st = subprocess.run(ctl + ["--timeout", "10", "cmd", "wifi"], text=True, capture_output=True).stdout
+            if fresh or f'ssid "{ssid}"' not in st:
+                q = psk.replace("\\", "\\\\").replace('"', '\\"')
+                r = subprocess.run(ctl + ["--timeout", "40", "cmd", "wifi", "connect", ssid, f'"{q}"'],
+                                   text=True, capture_output=True)
+                print("== provisioned Wi-Fi: " + (r.stdout.strip().splitlines() or ["?"])[-1], file=sys.stderr)
     rc = subprocess.run(cmd, env=env).returncode
     os.close(fd)
     return rc

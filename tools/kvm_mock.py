@@ -9,6 +9,12 @@ without a restart) and cycles apps/kvm/assets/test{1,2,3}.jpg as the video sourc
 stdout carries one JSON line per received input message (key/abs/rel/type/release/consumer/
 system), exactly as received. Everything else is logged to stderr.
 
+Settings and actions (protocol.md "Settings and actions"): GET/POST /api/settings keep the values in
+memory (all-or-nothing validation), POST /api/password changes the mock's password and ends every
+other session (and closes their WebSockets), POST /api/action records {"t":"action","a":...} in
+the events list. launcher/restart/usb_console close every WebSocket, forget all sessions and make
+every non-/mock request answer 503 for 5 s, like a device that went away.
+
 Mock-only endpoints (no auth):
     GET  /mock/events   {"events": [...input messages in arrival order...],
                          "internal": [...things the mock did on its own, e.g. liveness releases...]}
@@ -47,9 +53,17 @@ MAX_SESSIONS = 8
 LOGIN_FAILS = 5
 LOGIN_WINDOW_S = 60
 MAX_UNACKED = 2
+JPEG_INFLIGHT_MAX = 64 * 1024   # a second JPEG frame only while less than this is unacknowledged
 MAX_UNACKED_H264 = 4
 SILENT_RELEASE_S = 5
 SILENT_CLOSE_S = 15
+OUTAGE_S = 5
+SETTING_RANGES = {"h264_kbps": (200, 20000), "h264_fps": (5, 60), "h264_gop_s": (1, 10),
+                  "h264_max_w": (320, 1920), "cap_w": (320, 3840), "cap_h": (240, 2160),
+                  "cap_fps": (5, 60), "bright": (10, 100)}
+DEFAULT_SETTINGS = {"h264_kbps": 2000, "h264_fps": 30, "h264_gop_s": 4, "h264_max_w": 1920,
+                    "cap_w": 1920, "cap_h": 1080, "cap_fps": 30, "usb_boot": "hid", "bright": 70}
+ACTIONS = ("launcher", "restart", "usb_hid", "usb_console")
 INPUT_TYPES = {"key", "abs", "rel", "type", "release", "consumer", "system"}
 
 
@@ -125,6 +139,23 @@ def encode_h264(ffmpeg, fps):
     return out
 
 
+def settings_error(d):
+    """Error text for a bad settings body, else None. Nothing is applied by the caller on an error."""
+    if not isinstance(d, dict):
+        return "body must be a JSON object"
+    for k, v in d.items():
+        if k == "usb_boot":
+            if v not in ("hid", "console"):
+                return "usb_boot must be hid or console"
+        elif k in SETTING_RANGES:
+            lo, hi = SETTING_RANGES[k]
+            if not is_int(v, lo, hi):
+                return f"{k} must be an integer from {lo} to {hi}"
+        else:
+            return f"unknown setting: {k}"
+    return None
+
+
 def is_int(v, lo, hi):
     return isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi
 
@@ -182,6 +213,9 @@ class Mock:
         self.sent = []              # (monotonic, bytes) over the last 3 s, for kbps
         self.t0 = time.monotonic()
         self.leds = {"num": False, "caps": False, "scroll": False}
+        self.settings = dict(DEFAULT_SETTINGS)
+        self.usb_mode = "hid"
+        self.down_until = 0.0
 
     # -- sessions ------------------------------------------------------------
     def session_ok(self, request):
@@ -206,7 +240,7 @@ class Mock:
                 "kbps": int(kbps), "device": "mock test cards"}
 
     def usb_status(self):
-        return {"mode": "hid", "attached": True, "suspended": False, "leds": dict(self.leds)}
+        return {"mode": self.usb_mode, "attached": True, "suspended": False, "leds": dict(self.leds)}
 
     def status(self):
         return {"app": "Sentinel KVM (mock)", "version": "mock", "host": "sentinel-kvm-mock",
@@ -227,12 +261,14 @@ class Mock:
 class Client:
     def __init__(self, ws):
         self.ws = ws
+        self.token = None
         self.lock = asyncio.Lock()
         self.video = True
         self.codec = "jpeg"
         self.pos = 0                # H.264: next access unit of the loop
         self.skipping = True        # H.264: waiting to restart at a key frame
         self.unacked = []
+        self.unacked_len = []       # (seq, payload bytes) of the unacknowledged frames
         self.last_rx = time.monotonic()
         self.released = False
 
@@ -348,6 +384,7 @@ async def h_ws(request):
     ws = web.WebSocketResponse(max_msg_size=64 * 1024)
     await ws.prepare(request)
     c = Client(ws)
+    c.token = request.cookies.get("skvm")
     m.clients.add(c)
     log(f"ws connect ({len(m.clients)} clients)")
     watchdog = asyncio.create_task(watch(m, c))
@@ -383,6 +420,7 @@ async def on_message(m, c, d):
         seq = d.get("seq")
         if is_int(seq, 0, 0xFFFFFFFF):
             c.unacked = [s for s in c.unacked if s > seq]
+            c.unacked_len = [(s, n) for s, n in c.unacked_len if s > seq]
     elif t == "video":
         if "on" in d:
             c.video = bool(d["on"])
@@ -393,6 +431,7 @@ async def on_message(m, c, d):
             else:
                 await c.send_json({"t": "error", "msg": "codec not available: " + str(codec)})
         c.unacked = []
+        c.unacked_len = []
         c.pos = 0
         c.skipping = True       # H.264 restarts at a key frame
     elif t in INPUT_TYPES:
@@ -443,10 +482,11 @@ async def video_task(app):
                         key, au = m.h264[c.pos]
                         c.pos = (c.pos + 1) % len(m.h264)
                         out = struct.pack("<BBHHHII", 1, 2 if key else 3, 1280, 720, 0, m.seq, cap_ms) + au
-                elif len(c.unacked) < MAX_UNACKED:
+                elif len(c.unacked) < MAX_UNACKED and sum(n for _, n in c.unacked_len) < JPEG_INFLIGHT_MAX:
                     out = pkt
                 if out is not None:
                     c.unacked.append(m.seq)
+                    c.unacked_len.append((m.seq, len(out) - 16))
                     m.sent.append((time.monotonic(), len(out)))
                     try:
                         await asyncio.wait_for(c.send_bytes(out), 2)
@@ -483,6 +523,89 @@ async def stop_tasks(app):
     await asyncio.gather(*app["tasks"], return_exceptions=True)
 
 
+async def read_json(request):
+    try:
+        return await request.json()
+    except Exception:
+        return None
+
+
+async def h_settings_get(request):
+    m = request.app["mock"]
+    if not m.session_ok(request):
+        return need_login()
+    return json_resp(m.settings)
+
+
+async def h_settings_post(request):
+    m = request.app["mock"]
+    if not m.session_ok(request):
+        return need_login()
+    d = await read_json(request)
+    err = settings_error(d)
+    if err:
+        return json_resp({"ok": False, "error": err}, 400)
+    m.settings.update(d)
+    return json_resp({"ok": True})
+
+
+async def h_password(request):
+    m = request.app["mock"]
+    if not m.session_ok(request):
+        return need_login()
+    d = await read_json(request)
+    if not isinstance(d, dict) or not isinstance(d.get("old"), str) or not isinstance(d.get("new"), str):
+        return json_resp({"ok": False, "error": "need old and new"}, 400)
+    # Mock reading: a malformed or too-short new password is 400 before the current one is checked.
+    if not 6 <= len(d["new"]) <= 64:
+        return json_resp({"ok": False, "error": "new password must be 6-64 characters"}, 400)
+    if not secrets.compare_digest(d["old"].encode(), m.password.encode()):
+        return json_resp({"ok": False, "error": "wrong password"}, 403)
+    m.password = d["new"]
+    mine = request.cookies.get("skvm")
+    for tok in [t for t in m.sessions if t != mine]:
+        del m.sessions[tok]
+    for c in list(m.clients):
+        if c.token != mine:
+            asyncio.create_task(c.ws.close())
+    return json_resp({"ok": True})
+
+
+async def h_action(request):
+    m = request.app["mock"]
+    if not m.session_ok(request):
+        return need_login()
+    d = await read_json(request)
+    a = d.get("a") if isinstance(d, dict) else None
+    if a not in ACTIONS:
+        return json_resp({"ok": False, "error": "unknown action"}, 400)
+    m.record({"t": "action", "a": a})
+    if a == "usb_hid":
+        m.usb_mode = "hid"
+    else:
+        if a == "usb_console":
+            m.usb_mode = "console"
+        m.down_until = time.monotonic() + OUTAGE_S
+        asyncio.create_task(outage(m))
+    return json_resp({"ok": True})
+
+
+async def outage(m):
+    """The device went away: drop every WebSocket and forget the sessions (they live in RAM)."""
+    await asyncio.sleep(0.2)             # let the 200 reach the client first
+    m.sessions.clear()
+    for c in list(m.clients):
+        await c.ws.close()
+
+
+@web.middleware
+async def outage_mw(request, handler):
+    m = request.app["mock"]
+    if time.monotonic() < m.down_until and not request.path.startswith("/mock/"):
+        return web.Response(status=503, text="device restarting\n")
+    return await handler(request)
+
+
 async def h_events(request):
     m = request.app["mock"]
     return json_resp({"events": m.events, "internal": m.internal})
@@ -505,7 +628,7 @@ def main():
     args = ap.parse_args()
     if args.fps <= 0:
         ap.error("--fps must be positive")
-    app = web.Application()
+    app = web.Application(middlewares=[outage_mw])
     app["mock"] = Mock(args)
     app.add_routes([
         web.get("/", h_index),
@@ -515,6 +638,10 @@ def main():
         web.get("/snapshot.jpg", h_snapshot),
         web.get("/stream.mjpeg", h_stream),
         web.get("/ws", h_ws),
+        web.get("/api/settings", h_settings_get),
+        web.post("/api/settings", h_settings_post),
+        web.post("/api/password", h_password),
+        web.post("/api/action", h_action),
         web.get("/mock/events", h_events),
         web.post("/mock/clear", h_clear),
     ])

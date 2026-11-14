@@ -12,6 +12,15 @@ these input messages to the target: key 'a' down and up (types an 'a'), two abso
 moves (no button; the second with wheel -1 vertical, +1 horizontal), one relative move (+5,-3),
 the text "Hello, KVM!" (no line break), consumer volume-up, system "wake", and release. The 429
 lockout itself is deliberately not exercised.
+
+Settings: the checks change `bright` (the Tab5 backlight) by 5 and send rejected requests that must
+change nothing; every setting is put back to its earlier value at the end.
+
+--destructive additionally runs what changes or restarts a real device, in this order, after the
+normal checks: change the password and change it back, action usb_hid, action restart, action
+usb_console (then usb_hid again), and action launcher last (a real Tab5 does not come back from
+that one). Without --destructive none of those actions is sent and the password is never changed;
+only the harmless rejections (wrong current password, too-short new password, unknown action) run.
 """
 import argparse
 import asyncio
@@ -22,6 +31,7 @@ import time
 from urllib.parse import urlparse
 
 import aiohttp
+from yarl import URL
 
 results = []
 WS_T = aiohttp.ClientWSTimeout(ws_close=5)
@@ -98,8 +108,18 @@ class Conn:
     def of(self, t):
         return [(ts, m) for ts, m in self.texts if m.get("t") == t]
 
+    async def wait_pongs(self, ids, timeout):
+        """Wait until a pong for every id in `ids` has arrived (or `timeout` s). A pong can
+        wait behind a video frame still going out over a slow uplink."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end and not self.closed:
+            if set(ids) <= {m.get("id") for _, m in self.of("pong")}:
+                return True
+            await asyncio.sleep(0.05)
+        return False
 
-async def run(base, password, skip_input):
+
+async def run(base, password, skip_input, destructive=False):
     u = urlparse(base)
     origin = f"{u.scheme}://{u.netloc}"
     wsurl = f"{'wss' if u.scheme == 'https' else 'ws'}://{u.netloc}/ws"
@@ -211,8 +231,9 @@ async def run(base, password, skip_input):
             problems = status_problems({k: v for k, v in st[-1][1].items() if k != "t"})
             report("status message has the /api/status shape", not problems, "; ".join(problems))
         # ping / pong
-        pongs = {m.get("id") for _, m in conn.of("pong")}
         sent = {100 + i for i in range(4)}
+        await conn.wait_pongs(sent, 3.0)
+        pongs = {m.get("id") for _, m in conn.of("pong")}
         report("ping -> pong with the same id", sent <= pongs, f"pong ids {sorted(i for i in pongs if i is not None)}")
         # video
         src = (state.get("status") or {}).get("video", {}).get("source")
@@ -255,8 +276,12 @@ async def run(base, password, skip_input):
                f"max unacked {conn.max_unacked}, outstanding now {outstanding}")
         report("without acks the server stops sending (nothing in the last 1.5 s)", not late,
                f"{len(late)} late frames, {len(window)} in window (started with {base_unacked} outstanding)")
-        report("server uses its 2 credits before stopping", outstanding == 2,
-               f"outstanding {outstanding}")
+        # A second frame goes out only while less than 64 KiB is unacknowledged (big 1080p
+        # JPEG frames would otherwise hold status and pongs back).
+        first_len = len(conn.frames[conn.acked][2]) if outstanding >= 1 else 0
+        report("server uses its 2 credits before stopping (1 when that frame is 64 KiB or more)",
+               outstanding == 2 or (outstanding == 1 and first_len >= 64 * 1024),
+               f"outstanding {outstanding}, first unacknowledged frame {first_len} bytes")
         # resume: ack each outstanding frame individually
         before = len(conn.frames)
         last_seq = conn.frames[-1][1][5]
@@ -315,9 +340,20 @@ async def run(base, password, skip_input):
         report("every H.264 frame: start code, key frames carry 7/8/5, others no IDR, size multiple of 16",
                not wrong, repr(wrong[:2]))
         seqs = [hdr[5] for _, hdr, _ in h]
+        arrivals = [ts for ts, _, _ in h]
         gaps = [(a, b) for a, b in zip(seqs, seqs[1:]) if b != a + 1]
-        report("with prompt acks the H.264 sequence numbers are consecutive", not gaps,
-               f"{len(h)} frames, gaps {gaps[:3]}")
+        # The server may skip frames only when the link stalled: it keeps the last 8 frames
+        # (about 0.27 s) for a client that fell behind, then resyncs with a key frame. A
+        # stall shows as a pause in arrivals just before the gap.
+        unexplained, stalls = [], []
+        for j in range(1, len(h)):
+            if seqs[j] != seqs[j - 1] + 1:
+                w = arrivals[max(0, j - 6):j + 1]
+                pause = max(b - a for a, b in zip(w, w[1:]))
+                (stalls if pause > 0.25 else unexplained).append((seqs[j - 1], seqs[j], round(pause, 2)))
+        report("with prompt acks the H.264 sequence numbers are consecutive (except after a link stall)",
+               not unexplained,
+               f"{len(h)} frames, gaps without a stall {unexplained[:3]}, after stalls {stalls[:3]}")
         after_gap = [hdr[1] for (_, hdr, _), (a, b) in zip(h[1:], zip(seqs, seqs[1:])) if b != a + 1]
         report("a gap in the sequence is always followed by a key frame", all(f == 2 for f in after_gap),
                f"formats after gaps {after_gap}")
@@ -383,7 +419,7 @@ async def run(base, password, skip_input):
         await conn.send({"t": "video", "on": True})
         await conn.send({"t": "nonesuch", "x": 1})          # unknown messages are ignored
         await conn.send({"t": "ping", "id": 999, "extra": "ignored"})
-        await asyncio.sleep(0.8)
+        await conn.wait_pongs({999}, 3.0)
         pong = [m for _, m in conn.of("pong") if m.get("id") == 999]
         errs = [m for _, m in conn.of("error")]
         report("input messages accepted, connection stays open, unknown t ignored",
@@ -453,6 +489,95 @@ async def run(base, password, skip_input):
         report("/stream.mjpeg delivers >=2 JPEG parts within 5 s", n >= 2, f"{n} complete parts")
 
     # ---- logout -----------------------------------------------------------
+    async def c_destructive():
+        mock = state.get("mock")
+        pw = {"cur": password}
+        if mock:
+            async with anon.post("/mock/clear") as r:
+                r.raise_for_status()
+
+        async def session(pw_=None):
+            sess = aiohttp.ClientSession(base, cookie_jar=aiohttp.CookieJar(unsafe=True), timeout=T)
+            st, _ = await post(sess, "/api/login", {"password": pw_ or pw["cur"]})
+            if st != 200:
+                await sess.close()
+                raise RuntimeError(f"login failed with {st}")
+            return sess
+
+        # password change ends every other session, and can be changed back
+        a, b = await session(), await session()
+        new = password + "-chg9"
+        try:
+            st, body = await post(a, "/api/password", {"old": password, "new": new})
+            pw["cur"] = new if st == 200 else password
+            report("POST /api/password with the right current password -> 200", st == 200, f"got {st} {body!r}")
+            async with b.get("/api/status") as r:
+                report("another session is logged out by the password change", r.status == 401, f"got {r.status}")
+            async with a.get("/api/status") as r:
+                report("the session that changed it stays logged in", r.status == 200, f"got {r.status}")
+            st, _ = await post(anon, "/api/login", {"password": password})
+            report("old password no longer logs in", st == 401, f"got {st}")
+            st, _ = await post(anon, "/api/login", {"password": new})
+            report("new password logs in", st == 200, f"got {st}")
+        finally:
+            if pw["cur"] == new:
+                st, _ = await post(a, "/api/password", {"old": new, "new": password})
+                pw["cur"] = password if st == 200 else new
+                report("password changed back to the original", st == 200, f"got {st}")
+            await a.close()
+            await b.close()
+
+        async def act(name, action, back=True):
+            sess = await session()
+            ws = await sess.ws_connect("/ws", headers={"Origin": origin}, timeout=WS_T, max_msg_size=0)
+            conn = Conn(ws)
+            await asyncio.sleep(0.3)
+            ck = sess.cookie_jar.filter_cookies(URL(base)).get("skvm")
+            old_cookie = f"skvm={ck.value}" if ck else ""
+            st, body = await post(sess, "/api/action", {"a": action})
+            report(f"action {action} -> 200 {{ok:true}}", st == 200 and isinstance(body, dict) and body.get("ok") is True,
+                   f"got {st} {body!r}")
+            t0 = time.monotonic()
+            while not conn.closed and time.monotonic() - t0 < 6:
+                await asyncio.sleep(0.1)
+            report(f"action {action}: the WebSocket is closed", conn.closed, f"after {time.monotonic() - t0:.1f}s")
+            await sess.close()
+            if not back:
+                return
+            t0 = time.monotonic()
+            up = False
+            while time.monotonic() - t0 < 40 and not up:
+                await asyncio.sleep(0.5)
+                try:
+                    async with anon.get("/api/status", timeout=aiohttp.ClientTimeout(total=3)) as r:
+                        up = r.status in (200, 401)
+                except (aiohttp.ClientError, asyncio.TimeoutError):
+                    pass
+            report(f"after {action} the device answers again", up, f"after {time.monotonic() - t0:.1f}s")
+            if up and old_cookie:
+                async with anon.get("/api/status", headers={"Cookie": old_cookie}) as r:
+                    report(f"after {action} the old session is gone", r.status == 401, f"got {r.status}")
+            return up
+
+        s_ = await session()
+        st, body = await post(s_, "/api/action", {"a": "usb_hid"})
+        report("action usb_hid -> 200", st == 200 and isinstance(body, dict) and body.get("ok") is True, f"got {st} {body!r}")
+        await s_.close()
+        await act("restart", "restart")
+        up = await act("usb_console", "usb_console")
+        if up:
+            s_ = await session()
+            st, _ = await post(s_, "/api/action", {"a": "usb_hid"})
+            report("action usb_hid puts USB-C back as the keyboard", st == 200, f"got {st}")
+            await s_.close()
+        await act("launcher", "launcher", back=bool(mock))
+        if mock:
+            async with anon.get("/mock/events") as r:
+                got = [e for e in (await r.json())["events"]]
+            report("mock recorded the actions in order",
+                   got == [{"t": "action", "a": a_} for a_ in ("usb_hid", "restart", "usb_console", "usb_hid", "launcher")],
+                   repr(got))
+
     async def c_logout():
         tok = state["token"]
         async with http.post("/api/logout") as r:
@@ -461,6 +586,91 @@ async def run(base, password, skip_input):
                    and body.get("ok") is True, f"got {r.status} {body!r}")
         async with anon.get("/api/status", headers={"Cookie": f"skvm={tok}"}) as r:
             report("old cookie is rejected after logout", r.status == 401, f"got {r.status}")
+
+    async def post(sess, path, body):
+        async with sess.post(path, json=body) as r:
+            return r.status, await j(r)
+
+    async def get_settings():
+        async with http.get("/api/settings") as r:
+            return r.status, await j(r)
+
+    async def restore_settings():
+        base = state.get("settings0")
+        if not base or state.get("restored"):
+            return
+        st, now = await get_settings()
+        diff = {k: v for k, v in base.items() if not isinstance(now, dict) or now.get(k) != v}
+        if diff:
+            await post(http, "/api/settings", diff)
+        st, now = await get_settings()
+        state["restored"] = True
+        report("settings are back at their earlier values", now == base, f"wanted {base}, have {now}")
+
+    async def c_settings():
+        async with anon.get("/api/settings") as r:
+            report("GET /api/settings without cookie -> 401", r.status == 401, f"got {r.status}")
+        st, _ = await post(anon, "/api/settings", {"bright": 50})
+        report("POST /api/settings without cookie -> 401", st == 401, f"got {st}")
+        st, cur = await get_settings()
+        if not report("GET /api/settings -> 200 JSON", st == 200 and isinstance(cur, dict), f"got {st}"):
+            return
+        problems = settings_problems(cur)
+        report("settings has the 9 keys, integer values in range, usb_boot hid/console", not problems,
+               "; ".join(problems) or repr(cur))
+        if problems:
+            return
+        state["settings0"] = dict(cur)
+        b0 = cur["bright"]
+        b1 = b0 + 5 if b0 <= 95 else b0 - 5
+        st, body = await post(http, "/api/settings", {"bright": b1})
+        report("POST valid setting -> 200 {ok:true}", st == 200 and isinstance(body, dict) and body.get("ok") is True,
+               f"got {st} {body!r}")
+        st, after = await get_settings()
+        report("the new value reads back and nothing else changed",
+               after == dict(cur, bright=b1), f"wanted bright={b1}, got {after}")
+        # rejected requests: out of range / bad value, each next to a valid change that must not stick
+        b2 = b1 + 5 if b1 <= 95 else b1 - 5
+        bad = [("h264_kbps", 199), ("h264_kbps", 20001), ("h264_fps", 4), ("h264_fps", 61),
+               ("h264_gop_s", 0), ("h264_gop_s", 11), ("h264_max_w", 319), ("h264_max_w", 1921),
+               ("cap_w", 319), ("cap_w", 3841), ("cap_h", 239), ("cap_h", 2161), ("cap_fps", 4),
+               ("cap_fps", 61), ("bright", 9), ("bright", 101), ("usb_boot", "bogus")]
+        wrong = []
+        for k, v in bad:
+            st, body = await post(http, "/api/settings", {"bright": b2, k: v} if k != "bright" else {k: v})
+            if st != 400 or not isinstance(body, dict) or body.get("ok") is not False or not body.get("error"):
+                wrong.append((k, v, st, body))
+        report(f"out-of-range values ({len(bad)} cases) -> 400 {{ok:false,error:text}}", not wrong, repr(wrong[:2]))
+        st, now = await get_settings()
+        report("rejected requests changed nothing (all-or-nothing)", now == after, f"wanted {after}, got {now}")
+        st, body = await post(http, "/api/settings", {"nonesuch": 1})
+        report("unknown settings key -> 400 with an error text",
+               st == 400 and isinstance(body, dict) and body.get("ok") is False and bool(body.get("error")),
+               f"got {st} {body!r}")
+        st, body = await post(http, "/api/settings", {"bright": b2, "nonesuch": 1})
+        st2, now = await get_settings()
+        report("unknown key next to a valid one: 400 and the valid one is not applied",
+               st == 400 and now == after, f"status {st}, settings {now}")
+        await restore_settings()
+
+    async def c_password_rejections():
+        st, _ = await post(anon, "/api/password", {"old": password, "new": "whatever1"})
+        report("POST /api/password without cookie -> 401", st == 401, f"got {st}")
+        st, body = await post(http, "/api/password", {"old": password + "-wrong", "new": "valid-new-pw-1"})
+        report("wrong current password -> 403", st == 403 and isinstance(body, dict) and body.get("ok") is False,
+               f"got {st} {body!r}")
+        st, body = await post(http, "/api/password", {"old": password, "new": "abc"})
+        report("new password shorter than 6 -> 400", st == 400 and isinstance(body, dict) and body.get("ok") is False,
+               f"got {st} {body!r}")
+        st, body = await post(http, "/api/password", {"old": password, "new": "x" * 65})
+        report("new password longer than 64 -> 400", st == 400, f"got {st}")
+        st, body = await post(anon, "/api/login", {"password": password})
+        report("password unchanged after the rejected changes (login still works)", st == 200, f"got {st}")
+        st, body = await post(anon, "/api/action", {"a": "restart"})
+        report("POST /api/action without cookie -> 401 (nothing restarted)", st == 401, f"got {st}")
+        st, body = await post(http, "/api/action", {"a": "nonesuch"})
+        report("unknown action -> 400", st == 400 and isinstance(body, dict) and body.get("ok") is False,
+               f"got {st} {body!r}")
 
     async def c_detect_mock():
         try:
@@ -490,12 +700,40 @@ async def run(base, password, skip_input):
             await step("close ws", c_close_ws())
         await step("snapshot", c_snapshot())
         await step("stream", c_stream())
+        await step("settings", c_settings())
+        await step("restore", restore_settings())
+        await step("password rejections", c_password_rejections())
         await step("logout", c_logout())
+        if destructive:
+            await step("destructive", c_destructive())
     finally:
+        await step("restore", restore_settings())
         if state["conn"]:
             await state["conn"].ws.close()
         await http.close()
         await anon.close()
+
+
+SETTING_RANGES = {"h264_kbps": (200, 20000), "h264_fps": (5, 60), "h264_gop_s": (1, 10),
+                  "h264_max_w": (320, 1920), "cap_w": (320, 3840), "cap_h": (240, 2160),
+                  "cap_fps": (5, 60), "bright": (10, 100)}
+
+
+def settings_problems(s):
+    out = []
+    if not isinstance(s, dict):
+        return ["not an object"]
+    for k, (lo, hi) in SETTING_RANGES.items():
+        v = s.get(k)
+        if k not in s:
+            out.append(f"missing {k}")
+        elif isinstance(v, bool) or not isinstance(v, int):
+            out.append(f"{k} is {type(v).__name__}")
+        elif not lo <= v <= hi:
+            out.append(f"{k}={v} outside {lo}-{hi}")
+    if s.get("usb_boot") not in ("hid", "console"):
+        out.append(f"usb_boot={s.get('usb_boot')!r}")
+    return out
 
 
 def nal_types(payload):
@@ -549,12 +787,16 @@ def main():
     ap = argparse.ArgumentParser(description="Sentinel KVM protocol test (see docs/kvm/protocol.md)")
     ap.add_argument("url", help="e.g. http://127.0.0.1:8080")
     ap.add_argument("--password", default="test1234")
+    ap.add_argument("--destructive", action="store_true",
+                    help="also change the password (and back) and send actions usb_hid, restart, usb_console "
+                         "and launcher; a real Tab5 restarts and does not come back from launcher")
     ap.add_argument("--skip-input", action="store_true",
                     help="do not send input messages (keeps a real target untouched)")
     args = ap.parse_args()
     t0 = time.monotonic()
     try:
-        asyncio.run(asyncio.wait_for(run(args.url.rstrip("/"), args.password, args.skip_input), 60))
+        asyncio.run(asyncio.wait_for(run(args.url.rstrip("/"), args.password, args.skip_input, args.destructive),
+                         150 if args.destructive else 60))
     except asyncio.TimeoutError:
         report("whole run finished within 60 s", False, "timed out")
     except aiohttp.ClientError as e:
