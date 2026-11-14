@@ -239,19 +239,21 @@ def main():
     args = ap.parse_args()
 
     if args.action == "wait":
+        # Only an app answers: Sentinel's launcher also has "info", but no "app ... project" line.
         secs = float(args.rest[0]) if args.rest else 20.0
         end = time.time() + secs
         while time.time() < end:
             try:
                 con = connect(args)
-                ok, msg, _, _ = con.cmd("info", timeout=2.0)
-                if ok:
-                    print("ok")
+                ok, msg, info, _ = con.cmd("info", timeout=2.0)
+                app = next((x for x in info if x.startswith("app ") and " project " in x), None)
+                if ok and app:
+                    print(app)
                     return 0
             except (OSError, SystemExit, ConnectionError):
                 pass
             time.sleep(0.5)
-        print("no answer", file=sys.stderr)
+        print("no app answered (is the launcher running instead?)", file=sys.stderr)
         return 1
 
     con = connect(args)
