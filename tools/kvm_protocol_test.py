@@ -307,8 +307,12 @@ async def run(base, password, skip_input, destructive=False):
             await asyncio.sleep(0.25)
         h = [(ts, hdr, p) for ts, hdr, p in conn.frames[start:] if hdr[1] in (2, 3)]
         if not h:
-            print("SKIP  H.264 checks -- no format 2/3 frames within 5 s of codec=h264 "
-                  f"(errors: {[m for _, m in conn.of('error')][-1:]})", flush=True)
+            errs = [m for _, m in conn.of("error")]
+            if any("codec not available" in str(m.get("msg", "")) for m in errs):
+                print(f"SKIP  H.264 checks -- the server has no H.264 ({errs[-1]})", flush=True)
+            else:
+                # The encoder is there but sent nothing: that is a failure, not a skip.
+                report("H.264 frames arrive within 5 s of codec=h264", False, f"none; errors {errs[-1:]}")
             await conn.send({"t": "video", "codec": "jpeg"})
             return
         await conn.pinging(4.5, 410)       # collect a few seconds of frames, acking each at once
@@ -343,13 +347,15 @@ async def run(base, password, skip_input, destructive=False):
         arrivals = [ts for ts, _, _ in h]
         gaps = [(a, b) for a, b in zip(seqs, seqs[1:]) if b != a + 1]
         # The server may skip frames only when the link stalled: it keeps the last 8 frames
-        # (about 0.27 s) for a client that fell behind, then resyncs with a key frame. A
-        # stall shows as a pause in arrivals just before the gap.
+        # (at most 0.5 s old) for a client that fell behind, then resyncs with a key frame.
+        # A stall shows as a pause in arrivals before the gap: the frames in flight arrive
+        # in a burst once it ends. The interval across the gap itself does not count (after
+        # any skip the key frame takes a while), so a skip without a stall still fails.
         unexplained, stalls = [], []
         for j in range(1, len(h)):
             if seqs[j] != seqs[j - 1] + 1:
-                w = arrivals[max(0, j - 6):j + 1]
-                pause = max(b - a for a, b in zip(w, w[1:]))
+                w = arrivals[max(0, j - 7):j]
+                pause = max((b - a for a, b in zip(w, w[1:])), default=0)
                 (stalls if pause > 0.25 else unexplained).append((seqs[j - 1], seqs[j], round(pause, 2)))
         report("with prompt acks the H.264 sequence numbers are consecutive (except after a link stall)",
                not unexplained,
