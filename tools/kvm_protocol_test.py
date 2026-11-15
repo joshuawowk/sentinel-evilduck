@@ -789,6 +789,9 @@ def status_problems(s):
                  (("usb", "leds", "num"), bool), (("usb", "leds", "caps"), bool),
                  (("usb", "leds", "scroll"), bool),
                  (("wifi", "ssid"), str), (("wifi", "rssi"), int), (("wifi", "ip"), str),
+                 (("net", "if"), str), (("net", "mode"), str), (("net", "ip"), str),
+                 (("eth", "state"), str), (("eth", "ip"), str), (("eth", "mbps"), int),
+                 (("eth", "adapter"), str),
                  (("clients",), int)]:
         need(s, p, t)
     v = s.get("video") if isinstance(s, dict) else None
@@ -797,6 +800,14 @@ def status_problems(s):
     u = s.get("usb") if isinstance(s, dict) else None
     if isinstance(u, dict) and u.get("mode") not in ("hid", "console"):
         out.append(f"usb.mode {u.get('mode')!r} not hid/console")
+    n = s.get("net") if isinstance(s, dict) else None
+    if isinstance(n, dict) and n.get("if") not in ("eth", "wifi", "none"):
+        out.append(f"net.if {n.get('if')!r} not eth/wifi/none")
+    if isinstance(n, dict) and n.get("mode") not in ("auto", "wifi", "eth"):
+        out.append(f"net.mode {n.get('mode')!r} not auto/wifi/eth")
+    e = s.get("eth") if isinstance(s, dict) else None
+    if isinstance(e, dict) and e.get("state") not in ("none", "no-link", "dhcp", "up"):
+        out.append(f"eth.state {e.get('state')!r} not none/no-link/dhcp/up")
     return out
 
 
