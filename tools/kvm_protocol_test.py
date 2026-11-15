@@ -395,7 +395,16 @@ async def run(base, password, skip_input, destructive=False):
         # and back to JPEG
         n1 = len(conn.frames)
         await conn.send({"t": "video", "codec": "jpeg"})
-        await conn.pinging(2.0, 450)
+        # Wait for the first JPEG frame (a Wi-Fi stall can hold the link for a few seconds),
+        # then a little longer: no H.264 may follow it.
+        t_j = time.monotonic()
+        i = 450
+        while time.monotonic() - t_j < 6 and not any(h[1] == 1 for _, h, _ in conn.frames[n1:]) \
+                and not conn.closed:
+            await conn.send({"t": "ping", "id": i})
+            i += 1
+            await asyncio.sleep(0.25)
+        await conn.pinging(1.0, i)
         tail = [hdr[1] for _, hdr, _ in conn.frames[n1:]]
         first_j = tail.index(1) if 1 in tail else None
         report("codec=jpeg brings format 1 frames back, with no H.264 after the first of them",
