@@ -247,6 +247,8 @@ class Mock:
                 "uptime_s": int(time.monotonic() - self.t0),
                 "video": self.video_status(), "usb": self.usb_status(),
                 "wifi": {"ssid": "mock-net", "rssi": -48, "ip": "127.0.0.1"},
+                "net": {"if": "wifi", "mode": "auto", "ip": "127.0.0.1"},
+                "eth": {"state": "none", "ip": "", "mbps": 0, "adapter": ""},
                 "clients": len(self.clients)}
 
     # -- recording -----------------------------------------------------------

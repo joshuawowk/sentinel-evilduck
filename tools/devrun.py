@@ -36,6 +36,14 @@ def sctl(*args, check=True, capture=False):
     return r.stdout if capture else r.returncode
 
 
+def no_library_flag():
+    """["--no-library"] when this sentinelctl has it: a launcher with the firmware library
+    keeps a copy of every console install on the SD card, which a development loop does
+    not want. Launchers without the library ignore the option."""
+    r = subprocess.run([sys.executable, SCTL, "--help"], text=True, capture_output=True)
+    return ["--no-library"] if "--no-library" in r.stdout else []
+
+
 def ensure_launcher():
     """If a Sentinel app (not the launcher) holds the console, send it back to the launcher."""
     r = subprocess.run([sys.executable, SCTL, "raw", "info"], text=True, capture_output=True)
@@ -95,8 +103,8 @@ def main():
                 sctl("raw", f"rm {app_id}")
                 app_id = None
             if app_id:
-                r = subprocess.run([sys.executable, SCTL, "install", binpath, name, "--replace", app_id, "--force"],
-                                   text=True, capture_output=True)
+                r = subprocess.run([sys.executable, SCTL, "install", binpath, name, "--replace", app_id, "--force",
+                                    *no_library_flag()], text=True, capture_output=True)
                 sys.stderr.write(r.stdout[-400:] + r.stderr[-400:])
                 if r.returncode and "largest free block" in (r.stdout + r.stderr):
                     print(f"== pool too fragmented for an update: removing #{app_id} and installing fresh",
@@ -106,7 +114,7 @@ def main():
                 elif r.returncode:
                     sys.exit("install failed")
             if not app_id:
-                sctl("install", binpath, name)
+                sctl("install", binpath, name, *no_library_flag())
                 app_id = find_id(name)
                 fresh = True
         print(f"== {name} is #{app_id}; starting it", file=sys.stderr)
