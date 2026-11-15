@@ -29,8 +29,10 @@ def main():
     ap.add_argument("--bursts", type=int, default=0, metavar="N",
                     help="also list every loss burst of at least N datagrams: when it started, how "
                          "long it was, and the one-way delay (relative to the run's lowest) just "
-                         "before and after it. Delay that climbs before a burst means a queue "
-                         "filled up and overflowed; flat delay means the datagrams were lost on air")
+                         "before and after it. Delay that climbs before a burst says datagrams "
+                         "were waiting in a queue when the loss happened (the queue overflowing, "
+                         "or retries running out while the link was slow); flat delay points to "
+                         "loss on air with the link otherwise keeping up")
     a = ap.parse_args()
     arrivals = {}                # seq -> (receive time, send time in s)
 
