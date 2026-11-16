@@ -14,6 +14,8 @@ import asyncio
 import base64
 import json
 import os
+import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -68,7 +70,7 @@ async def main():
     profile = tempfile.mkdtemp(prefix="kvm-browser-")
     p = subprocess.Popen(["chromium", "--headless=new", "--disable-gpu", "--no-sandbox",
                           f"--remote-debugging-port={PORT}", f"--user-data-dir={profile}", "--no-first-run",
-                          "--window-size=1440,900", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                          "--window-size=1440,900", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
         async with aiohttp.ClientSession() as s:
             for _ in range(150):
@@ -123,8 +125,18 @@ async def main():
                     (e.get("method") == "Runtime.consoleAPICalled" and e["params"]["type"] == "error")]
             print("js errors:", len(errs), [json.dumps(e)[:200] for e in errs[:3]])
     finally:
-        p.terminate()
+        # Chromium's helpers outlive the browser and write to the profile: stop the whole
+        # group, then remove the profile (one per run, in /tmp).
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
         p.wait()
+        for _ in range(20):
+            shutil.rmtree(profile, ignore_errors=True)
+            if not os.path.exists(profile):
+                break
+            time.sleep(0.1)
 
 
 if __name__ == "__main__":
