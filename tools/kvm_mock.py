@@ -63,7 +63,7 @@ SETTING_RANGES = {"h264_kbps": (200, 20000), "h264_fps": (5, 60), "h264_gop_s": 
                   "cap_fps": (5, 60), "bright": (10, 100)}
 DEFAULT_SETTINGS = {"h264_kbps": 2000, "h264_fps": 30, "h264_gop_s": 4, "h264_max_w": 1920,
                     "cap_w": 1920, "cap_h": 1080, "cap_fps": 30, "usb_boot": "hid", "bright": 70}
-ACTIONS = ("launcher", "restart", "usb_hid", "usb_console")
+ACTIONS = ("launcher", "restart", "usb_hid", "usb_console", "local_on", "local_off")
 INPUT_TYPES = {"key", "abs", "rel", "type", "release", "consumer", "system"}
 
 
@@ -215,6 +215,7 @@ class Mock:
         self.leds = {"num": False, "caps": False, "scroll": False}
         self.settings = dict(DEFAULT_SETTINGS)
         self.usb_mode = "hid"
+        self.local = False
         self.down_until = 0.0
 
     # -- sessions ------------------------------------------------------------
@@ -237,7 +238,7 @@ class Mock:
         kbps = sum(n for _, n in self.sent) * 8 / 1000 / 3 if self.sent else 0
         w, h = self.sizes[self.seq % len(self.sizes)]
         return {"source": "test", "w": w, "h": h, "fps": round(self.fps, 1),
-                "kbps": int(kbps), "device": "mock test cards"}
+                "kbps": int(kbps), "device": "mock test cards", "issue": ""}
 
     def usb_status(self):
         return {"mode": self.usb_mode, "attached": True, "suspended": False, "leds": dict(self.leds)}
@@ -249,7 +250,7 @@ class Mock:
                 "wifi": {"ssid": "mock-net", "rssi": -48, "ip": "127.0.0.1"},
                 "net": {"if": "wifi", "mode": "auto", "ip": "127.0.0.1"},
                 "eth": {"state": "none", "ip": "", "mbps": 0, "adapter": ""},
-                "clients": len(self.clients)}
+                "clients": len(self.clients), "local": self.local}
 
     # -- recording -----------------------------------------------------------
     def record(self, m):
@@ -584,6 +585,8 @@ async def h_action(request):
     m.record({"t": "action", "a": a})
     if a == "usb_hid":
         m.usb_mode = "hid"
+    elif a in ("local_on", "local_off"):
+        m.local = a == "local_on"
     else:
         if a == "usb_console":
             m.usb_mode = "console"
