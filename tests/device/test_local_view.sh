@@ -15,7 +15,8 @@ C="python3 tools/sappctl.py"
 OUT=${OUT:-/tmp/kvm-local-view}
 mkdir -p "$OUT"
 $C wait 30 >/dev/null || { echo "FAIL app did not answer"; exit 1; }
-$C cmd "wifi ant" >/dev/null 2>&1 || { echo "FAIL this is not the KVM (the launcher?)"; exit 1; }
+# Not "wifi ant": the launcher answers that too. Its info names no project.
+$C info 2>/dev/null | grep -q "project sentinel-kvm" || { echo "FAIL this is not the KVM (the launcher?)"; exit 1; }
 R=0
 pass() { echo "PASS $*"; }
 fail() { echo "FAIL $*"; R=1; }
