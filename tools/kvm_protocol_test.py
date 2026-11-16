@@ -24,7 +24,9 @@ only the harmless rejections (wrong current password, too-short new password, un
 """
 import argparse
 import asyncio
+import base64
 import json
+import os
 import struct
 import sys
 import time
@@ -454,6 +456,70 @@ async def run(base, password, skip_input, destructive=False):
             await state["conn"].ws.close()
             await state["conn"].task
 
+    async def c_framing():
+        """The server's WebSocket frames as a browser reads them. Browsers fail the connection
+        (1002, "WebSocket Protocol Error") on things aiohttp lets through: a 16-bit length below
+        126 did that to every browser once a still picture made tiny H.264 frames."""
+        host, port = u.hostname, u.port or 80
+        rd, wr = await asyncio.wait_for(asyncio.open_connection(host, port), 5)
+        try:
+            key = base64.b64encode(os.urandom(16)).decode()
+            wr.write((f"GET /ws HTTP/1.1\r\nHost: {u.netloc}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nOrigin: {origin}\r\n"
+                      f"Cookie: skvm={state['token']}\r\n\r\n").encode())
+            head = await asyncio.wait_for(rd.readuntil(b"\r\n\r\n"), 5)
+            if b" 101 " not in head.split(b"\r\n", 1)[0]:
+                return report("raw WebSocket upgrade", False, head.split(b"\r\n", 1)[0].decode(errors="replace"))
+
+            def frame(text):            # a client frame: masked text
+                p = text.encode()
+                m = os.urandom(4)
+                return bytes([0x81, 0x80 | len(p)]) + m + bytes(b ^ m[i & 3] for i, b in enumerate(p))
+
+            wr.write(frame(json.dumps({"t": "video", "codec": "h264"})))
+            bad, n, small = [], 0, 0
+            t0 = time.monotonic()
+            while time.monotonic() - t0 < 4 and len(bad) < 3:
+                try:
+                    h = await asyncio.wait_for(rd.readexactly(2), 2)
+                except asyncio.TimeoutError:
+                    continue
+                rsv, op, masked, ln = (h[0] >> 4) & 7, h[0] & 15, h[1] >> 7, h[1] & 127
+                ext = 0
+                if ln == 126:
+                    ln = int.from_bytes(await rd.readexactly(2), "big")
+                    ext = 2
+                elif ln == 127:
+                    ln = int.from_bytes(await rd.readexactly(8), "big")
+                    ext = 8
+                payload = await rd.readexactly(ln)
+                n += 1
+                small += ln < 126
+                why = []
+                if rsv:
+                    why.append("RSV bits set")
+                if masked:
+                    why.append("masked")
+                if op not in (0, 1, 2, 8, 9, 10):
+                    why.append(f"opcode {op}")
+                if (ext == 2 and ln < 126) or (ext == 8 and ln < 65536):
+                    why.append(f"length {ln} not in its shortest form")
+                if op == 1:
+                    try:
+                        payload.decode("utf-8")
+                    except UnicodeDecodeError:
+                        why.append("text is not UTF-8")
+                if why:
+                    bad.append(f"frame {n} (opcode {op}, {ln} bytes): {', '.join(why)}")
+                if op == 2 and ln >= 16:
+                    wr.write(frame(json.dumps({"t": "ack", "seq": struct.unpack_from("<I", payload, 8)[0]})))
+                elif op == 8:
+                    break
+            report("server frames are well formed as browsers require (RSV 0, unmasked, shortest length, UTF-8)",
+                   not bad and n > 0, f"{n} frames ({small} under 126 bytes); {bad[:3]}")
+        finally:
+            wr.close()
+
     # ---- http video -------------------------------------------------------
     async def c_snapshot():
         async with http.get("/snapshot.jpg") as r:
@@ -715,6 +781,7 @@ async def run(base, password, skip_input, destructive=False):
             await step("h264", c_h264())
             await step("input", c_input())
             await step("close ws", c_close_ws())
+            await step("framing", c_framing())
         await step("snapshot", c_snapshot())
         await step("stream", c_stream())
         await step("settings", c_settings())
