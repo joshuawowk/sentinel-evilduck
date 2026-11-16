@@ -68,9 +68,11 @@ from PIL import Image, ImageChops
 d = sys.argv[1]
 def differ(a, b):
     x = ImageChops.difference(Image.open(f"{d}/{a}").convert("L"), Image.open(f"{d}/{b}").convert("L"))
-    return sum(1 for p in x.getdata() if p > 24) / (x.width * x.height)
+    return sum(x.histogram()[25:]) / (x.width * x.height)
+# Both screens are mostly the same dark background: the Wi-Fi screen changes about 9% of the
+# pixels (measured), the KVM screen after Esc about none (status text may change a little).
 opened, closed = differ("home.png", "wifi.png"), differ("home.png", "wifi_esc.png")
-ok = opened > 0.2 and closed < 0.03
+ok = opened > 0.04 and closed < 0.015
 print(("PASS" if ok else "FAIL") + f" Esc closes the Wi-Fi screen (opening changed {opened:.0%} of the screen,"
       f" after Esc {closed:.1%} differs from before)")
 sys.exit(0 if ok else 1)
