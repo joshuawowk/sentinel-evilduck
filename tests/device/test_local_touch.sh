@@ -40,13 +40,22 @@ within() {      # within FIELD LO HI what...
     if [ -n "$g" ] && [ "$g" -ge "$lo" ] && [ "$g" -le "$hi" ]; then pass "$* -> $f=$g"; else fail "$* -> $f=$g (wanted $lo..$hi)"; fi
 }
 fresh() { $C cmd "local off" >/dev/null; $C cmd "local on" >/dev/null; sleep 2; $C cmd "local reset" >/dev/null; }
+# The picture's place on the panel, once a frame is on it: right after an install the first frame
+# can take a few seconds, and a 0x0 picture would send every touch to the letterbox.
+pic() {
+    for i in $(seq 1 40); do
+        IFS=, read -r PX PY PW PH <<<"$(info pic)"
+        [ "${PW:-0}" -gt 0 ] && [ "${PH:-0}" -gt 0 ] && { CX=$((PX + PW / 2)); CY=$((PY + PH / 2)); return 0; }
+        sleep 0.5
+    done
+    echo "FAIL no picture in the local view after 20 s"; exit 1
+}
 settle() { sleep 0.6; }
 
 fresh
 MODE0=$(info mode)
 [ "$MODE0" = direct ] || { tap_on mode; want mode direct "mode button back to direct to begin"; }
-IFS=, read -r PX PY PW PH <<<"$(info pic)"
-CX=$((PX + PW / 2)); CY=$((PY + PH / 2))
+pic
 echo "     picture $PX,$PY ${PW}x${PH}, centre $CX,$CY"
 
 # ---- direct mode
@@ -103,7 +112,7 @@ tap_on mode
 want mode trackpad "the mode button"
 fresh
 want mode trackpad "the mode survives a restart of the view (setting local_touch)"
-IFS=, read -r PX PY PW PH <<<"$(info pic)"; CX=$((PX + PW / 2)); CY=$((PY + PH / 2))
+pic
 $C cmd "drag $((CX - 50)) $CY $((CX + 50)) $CY 400" >/dev/null; settle
 within relx 142 153 "trackpad: 100 px right x1.5 (a few px unseen at the start)"; want left 0 "trackpad: a drag is no click"; want ptr 0 "trackpad: no absolute pointer"
 $C cmd "local reset" >/dev/null
