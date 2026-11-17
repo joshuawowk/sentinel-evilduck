@@ -24,6 +24,11 @@ target_include_directories(test_touch_gesture PRIVATE ${KVM})
 target_link_libraries(test_touch_gesture PRIVATE m)
 add_test(NAME test_touch_gesture COMMAND test_touch_gesture)
 
+add_executable(test_kvm_view test_kvm_view.c ${KVM}/kvm_view.c)
+target_include_directories(test_kvm_view PRIVATE ${KVM})
+target_link_libraries(test_kvm_view PRIVATE m)
+add_test(NAME test_kvm_view COMMAND test_kvm_view)
+
 set(NET ${CMAKE_CURRENT_LIST_DIR}/../../components/sapp_net)
 add_executable(test_eth_proto test_eth_proto.c ${NET}/eth_proto.c)
 target_include_directories(test_eth_proto PRIVATE ${NET})
