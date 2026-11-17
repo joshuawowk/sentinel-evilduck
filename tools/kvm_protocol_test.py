@@ -15,7 +15,11 @@ volume-up, system "wake", release, and release with stop (nothing is typing by t
 lockout itself is deliberately not exercised.
 
 Settings: the checks change `bright` (the Tab5 backlight) by 5 and send rejected requests that must
-change nothing; every setting is put back to its earlier value at the end.
+change nothing; every setting is put back to its earlier value at the end. The Wake-on-LAN checks
+clear `wol_mac`, set a locally administered test MAC (02:00:5e:10:20:30) and send the "wol" action,
+which on a real device puts one magic packet for that test MAC on the LAN (nothing owns it, so it
+wakes nothing); `jiggle` is set to 10, 0 and 3600 for a moment (a target that was idle that long could get one
+pointer nudge).
 
 --destructive additionally runs what changes or restarts a real device, in this order, after the
 normal checks: change the password and change it back, action usb_hid, action restart, action
@@ -28,6 +32,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import struct
 import sys
 import time
@@ -783,7 +788,8 @@ async def run(base, password, skip_input, destructive=False):
         if not report("GET /api/settings -> 200 JSON", st == 200 and isinstance(cur, dict), f"got {st}"):
             return
         problems = settings_problems(cur)
-        report("settings has the 9 keys, integer values in range, usb_boot hid/console", not problems,
+        report("settings has the 11 keys, values in range, usb_boot hid/console, jiggle 0 or 10-3600, wol_mac empty or a MAC",
+               not problems,
                "; ".join(problems) or repr(cur))
         if problems:
             return
@@ -801,7 +807,11 @@ async def run(base, password, skip_input, destructive=False):
         bad = [("h264_kbps", 199), ("h264_kbps", 20001), ("h264_fps", 4), ("h264_fps", 61),
                ("h264_gop_s", 0), ("h264_gop_s", 11), ("h264_max_w", 319), ("h264_max_w", 1921),
                ("cap_w", 319), ("cap_w", 3841), ("cap_h", 239), ("cap_h", 2161), ("cap_fps", 4),
-               ("cap_fps", 61), ("bright", 9), ("bright", 101), ("usb_boot", "bogus")]
+               ("cap_fps", 61), ("bright", 9), ("bright", 101), ("usb_boot", "bogus"),
+               ("jiggle", 1), ("jiggle", 9), ("jiggle", 3601), ("jiggle", -1), ("jiggle", "10"), ("jiggle", True),
+               ("wol_mac", "bogus"), ("wol_mac", "aa:bb:cc:dd:ee"), ("wol_mac", "aa:bb:cc:dd:ee:ff:00"),
+               ("wol_mac", "aa:bb-cc:dd:ee:ff"), ("wol_mac", "aabbccddeeff"), ("wol_mac", "gg:bb:cc:dd:ee:ff"),
+               ("wol_mac", 5)]
         wrong = []
         for k, v in bad:
             st, body = await post(http, "/api/settings", {"bright": b2, k: v} if k != "bright" else {k: v})
@@ -818,7 +828,67 @@ async def run(base, password, skip_input, destructive=False):
         st2, now = await get_settings()
         report("unknown key next to a valid one: 400 and the valid one is not applied",
                st == 400 and now == after, f"status {st}, settings {now}")
+        await c_wol_jiggle()
         await restore_settings()
+
+    async def c_wol_jiggle():
+        test_mac = "02:00:5e:10:20:30"
+        mock = state.get("mock")
+
+        def err_body(body):
+            return isinstance(body, dict) and body.get("ok") is False and bool(body.get("error"))
+
+        st, body = await post(http, "/api/settings", {"wol_mac": ""})
+        report("wol_mac '' clears it -> 200", st == 200 and isinstance(body, dict) and body.get("ok") is True,
+               f"got {st} {body!r}")
+        st, body = await post(http, "/api/action", {"a": "wol"})
+        report("action wol without a MAC -> 409 {ok:false,error:text}", st == 409 and err_body(body), f"got {st} {body!r}")
+        st, body = await post(http, "/api/action", {"a": "wol", "mac": "not a mac"})
+        report("action wol with a bad mac in the body -> 400", st == 400 and err_body(body), f"got {st} {body!r}")
+        st, body = await post(http, "/api/action", {"a": "wol", "mac": 5})
+        report("action wol with a mac that is not a string -> 400", st == 400 and err_body(body), f"got {st} {body!r}")
+        for v in ("02-00-5E-10-20-30", "02:00:5E:10:20:30", test_mac):
+            st, body = await post(http, "/api/settings", {"wol_mac": v})
+            st2, now = await get_settings()
+            report(f"wol_mac {v} -> 200 and reads back as {test_mac}",
+                   st == 200 and st2 == 200 and isinstance(now, dict) and now.get("wol_mac") == test_mac,
+                   f"got {st} {body!r}, then {now.get('wol_mac') if isinstance(now, dict) else now!r}")
+        if mock:
+            async with anon.post("/mock/clear") as r:
+                r.raise_for_status()
+        st, body = await post(http, "/api/action", {"a": "wol"})
+        report("action wol with wol_mac set -> 200 {ok:true}", st == 200 and isinstance(body, dict) and body.get("ok") is True,
+               f"got {st} {body!r}")
+        if mock:
+            async with anon.get("/mock/events") as r:
+                ev = [e for e in (await r.json())["events"] if e.get("a") == "wol"]
+            want = (b"\xff" * 6 + bytes.fromhex(test_mac.replace(":", "")) * 16).hex()
+            report("mock recorded one 102-byte magic packet: 6 x ff, then the MAC 16 times",
+                   len(ev) == 1 and ev[0].get("packet") == want and len(want) == 204,
+                   f"got {[e.get('packet') for e in ev]!r}")
+        st, body = await post(http, "/api/action", {"a": "wol", "mac": "02:00:5e:10:20:31"})
+        report("action wol with a mac in the body (this once) -> 200", st == 200 and isinstance(body, dict) and body.get("ok") is True,
+               f"got {st} {body!r}")
+        st, now = await get_settings()
+        report("a mac in the action does not change wol_mac", isinstance(now, dict) and now.get("wol_mac") == test_mac,
+               f"got {now!r}")
+        st, body = await post(anon, "/api/action", {"a": "wol"})
+        report("action wol without a cookie -> 401", st == 401, f"got {st}")
+
+        for v in (10, 0, 3600):
+            st, body = await post(http, "/api/settings", {"jiggle": v})
+            st2, now = await get_settings()
+            report(f"jiggle {v} -> 200 and reads back", st == 200 and isinstance(now, dict) and now.get("jiggle") == v,
+                   f"got {st} {body!r}, then {now.get('jiggle') if isinstance(now, dict) else now!r}")
+        async with http.get("/api/status") as r:
+            stat = await j(r)
+        report("/api/status reports jiggle (the setting in effect)",
+               isinstance(stat, dict) and stat.get("jiggle") == 3600, f"got {stat.get('jiggle') if isinstance(stat, dict) else stat!r}")
+        st, body = await post(http, "/api/settings", {"jiggle": 0})
+        async with http.get("/api/status") as r:
+            stat = await j(r)
+        report("jiggle 0 turns it off; /api/status says 0", st == 200 and isinstance(stat, dict) and stat.get("jiggle") == 0,
+               f"got {st}, status jiggle {stat.get('jiggle') if isinstance(stat, dict) else stat!r}")
 
     async def c_password_rejections():
         st, _ = await post(anon, "/api/password", {"old": password, "new": "whatever1"})
@@ -903,6 +973,16 @@ def settings_problems(s):
             out.append(f"{k}={v} outside {lo}-{hi}")
     if s.get("usb_boot") not in ("hid", "console"):
         out.append(f"usb_boot={s.get('usb_boot')!r}")
+    jg = s.get("jiggle")
+    if "jiggle" not in s:
+        out.append("missing jiggle")
+    elif isinstance(jg, bool) or not isinstance(jg, int) or (jg != 0 and not 10 <= jg <= 3600):
+        out.append(f"jiggle={jg!r} not 0 or 10-3600")
+    mac = s.get("wol_mac")
+    if "wol_mac" not in s:
+        out.append("missing wol_mac")
+    elif not isinstance(mac, str) or (mac and not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac)):
+        out.append(f"wol_mac={mac!r} not empty or aa:bb:cc:dd:ee:ff")
     return out
 
 
@@ -945,7 +1025,7 @@ def status_problems(s):
                  (("net", "if"), str), (("net", "mode"), str), (("net", "ip"), str),
                  (("eth", "state"), str), (("eth", "ip"), str), (("eth", "mbps"), int),
                  (("eth", "adapter"), str),
-                 (("clients",), int)]:
+                 (("clients",), int), (("jiggle",), int)]:
         need(s, p, t)
     v = s.get("video") if isinstance(s, dict) else None
     if isinstance(v, dict) and v.get("source") not in ("uvc", "csi", "test", "none"):
@@ -958,6 +1038,9 @@ def status_problems(s):
         out.append(f"net.if {n.get('if')!r} not eth/wifi/none")
     if isinstance(n, dict) and n.get("mode") not in ("auto", "wifi", "eth"):
         out.append(f"net.mode {n.get('mode')!r} not auto/wifi/eth")
+    jg = s.get("jiggle") if isinstance(s, dict) else None
+    if isinstance(jg, int) and not isinstance(jg, bool) and jg != 0 and not 10 <= jg <= 3600:
+        out.append(f"jiggle {jg} not 0 or 10-3600")
     e = s.get("eth") if isinstance(s, dict) else None
     if isinstance(e, dict) and e.get("state") not in ("none", "no-link", "dhcp", "up"):
         out.append(f"eth.state {e.get('state')!r} not none/no-link/dhcp/up")

@@ -12,7 +12,10 @@ system), exactly as received. Everything else is logged to stderr.
 Settings and actions (protocol.md "Settings and actions"): GET/POST /api/settings keep the values in
 memory (all-or-nothing validation), POST /api/password changes the mock's password and ends every
 other session (and closes their WebSockets), POST /api/action records {"t":"action","a":...} in
-the events list. launcher/restart/usb_console close every WebSocket, forget all sessions and make
+the events list. "wol" also records the magic packet it would send, as hex, under "packet", and prints
+it (a line {"t":"action","a":"wol","mac":...,"packet":"ffff..."}) on stdout like the input messages; with
+no MAC (no wol_mac setting, none in the body) it answers 409 and records nothing. The jiggle setting is
+kept and reported in /api/status; the mock has no pointer to nudge. launcher/restart/usb_console close every WebSocket, forget all sessions and make
 every non-/mock request answer 503 for 5 s, like a device that went away.
 
 Mock-only endpoints (no auth):
@@ -74,8 +77,10 @@ SETTING_RANGES = {"h264_kbps": (200, 20000), "h264_fps": (5, 60), "h264_gop_s": 
                   "h264_max_w": (320, 1920), "cap_w": (320, 3840), "cap_h": (240, 2160),
                   "cap_fps": (5, 60), "bright": (10, 100)}
 DEFAULT_SETTINGS = {"h264_kbps": 2000, "h264_fps": 30, "h264_gop_s": 4, "h264_max_w": 1920,
-                    "cap_w": 1920, "cap_h": 1080, "cap_fps": 30, "usb_boot": "hid", "bright": 70}
-ACTIONS = ("launcher", "restart", "usb_hid", "usb_console", "local_on", "local_off")
+                    "cap_w": 1920, "cap_h": 1080, "cap_fps": 30, "usb_boot": "hid", "bright": 70,
+                    "jiggle": 0, "wol_mac": ""}
+JIGGLE_RANGE = (10, 3600)   # seconds of quiet before a nudge; 0 = off
+ACTIONS = ("launcher", "restart", "usb_hid", "usb_console", "local_on", "local_off", "wol")
 KEYS_MAX = 4096    # steps per "keys" message (KVM_KEYS_MAX in usb_dev.h)
 INPUT_TYPES = {"key", "abs", "rel", "type", "keys", "release", "consumer", "system"}
 
@@ -152,6 +157,17 @@ def encode_h264(ffmpeg, fps):
     return out
 
 
+def normalise_mac(s):
+    """aa:bb:cc:dd:ee:ff or aa-bb-cc-dd-ee-ff (either case, one separator kind) -> lower case with
+    colons, else None. The same rule as wol_parse_mac() in the firmware."""
+    m = isinstance(s, str) and re.fullmatch(r"[0-9a-fA-F]{2}([:-])(?:[0-9a-fA-F]{2}\1){4}[0-9a-fA-F]{2}", s)
+    return s.replace("-", ":").lower() if m else None
+
+
+def magic_packet(mac):
+    return b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
+
+
 def settings_error(d):
     """Error text for a bad settings body, else None. Nothing is applied by the caller on an error."""
     if not isinstance(d, dict):
@@ -160,6 +176,12 @@ def settings_error(d):
         if k == "usb_boot":
             if v not in ("hid", "console"):
                 return "usb_boot must be hid or console"
+        elif k == "jiggle":
+            if not (is_int(v, 0, 0) or is_int(v, *JIGGLE_RANGE)):
+                return f"jiggle must be 0 or {JIGGLE_RANGE[0]}-{JIGGLE_RANGE[1]}"
+        elif k == "wol_mac":
+            if v != "" and normalise_mac(v) is None:
+                return "wol_mac must be a MAC address like aa:bb:cc:dd:ee:ff, or empty"
         elif k in SETTING_RANGES:
             lo, hi = SETTING_RANGES[k]
             if not is_int(v, lo, hi):
@@ -282,7 +304,7 @@ class Mock:
                 "wifi": {"ssid": "mock-net", "rssi": -48, "ip": "127.0.0.1"},
                 "net": {"if": "wifi", "mode": "auto", "ip": "127.0.0.1"},
                 "eth": {"state": "none", "ip": "", "mbps": 0, "adapter": ""},
-                "clients": len(self.clients), "local": self.local}
+                "clients": len(self.clients), "local": self.local, "jiggle": self.settings["jiggle"]}
 
     def login_failed(self):
         now = time.monotonic()
@@ -596,6 +618,8 @@ async def h_settings_post(request):
     if err:
         return json_resp({"ok": False, "error": err}, 400)
     m.settings.update(d)
+    if d.get("wol_mac"):
+        m.settings["wol_mac"] = normalise_mac(d["wol_mac"])      # stored normalised, as the device does
     return json_resp({"ok": True})
 
 
@@ -637,6 +661,15 @@ async def h_action(request):
     a = d.get("a") if isinstance(d, dict) else None
     if a not in ACTIONS:
         return json_resp({"ok": False, "error": "unknown action"}, 400)
+    if a == "wol":
+        given = d.get("mac") or None        # absent or "": the setting
+        if given is not None and normalise_mac(given) is None:
+            return json_resp({"ok": False, "error": "that is not a MAC address (aa:bb:cc:dd:ee:ff)"}, 400)
+        mac = normalise_mac(given) if given is not None else m.settings["wol_mac"]
+        if not mac:
+            return json_resp({"ok": False, "error": "no MAC address: set wol_mac (Settings) or give one"}, 409)
+        m.record({"t": "action", "a": "wol", "mac": mac, "packet": magic_packet(mac).hex()})
+        return json_resp({"ok": True})
     m.record({"t": "action", "a": a})
     if a == "usb_hid":
         m.usb_mode = "hid"
