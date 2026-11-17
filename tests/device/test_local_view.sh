@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The local view's ways out, and Esc on the KVM's own screens. Run inside tools/devrun.py
 # (the KVM started, its USB console answering). Touch goes in through "tap" (which reaches the
-# local view's own touch reading, gfx_inject_poll) and keys through "key", as if typed on a
+# local view's own touch reading, gfx_inject_points) and keys through "key", as if typed on a
 # Tab5 Keyboard. Works with a capture device or with the test cards.
 #   - Exit button: a tap on it leaves; a tap on the picture does not
 #   - Esc leaves; Shift+Esc does not (the target gets a plain Esc)
