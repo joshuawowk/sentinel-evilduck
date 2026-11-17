@@ -788,7 +788,8 @@ async def run(base, password, skip_input, destructive=False):
         if not report("GET /api/settings -> 200 JSON", st == 200 and isinstance(cur, dict), f"got {st}"):
             return
         problems = settings_problems(cur)
-        report("settings has the 11 keys, values in range, usb_boot hid/console, jiggle 0 or 10-3600, wol_mac empty or a MAC",
+        report("settings has the 13 keys, values in range, usb_boot hid/console, jiggle 0 or 10-3600, wol_mac empty or a MAC, "
+               "vnc_port 0-65535, local_touch direct/trackpad",
                not problems,
                "; ".join(problems) or repr(cur))
         if problems:
@@ -983,6 +984,11 @@ def settings_problems(s):
         out.append("missing wol_mac")
     elif not isinstance(mac, str) or (mac and not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac)):
         out.append(f"wol_mac={mac!r} not empty or aa:bb:cc:dd:ee:ff")
+    vp = s.get("vnc_port")
+    if isinstance(vp, bool) or not isinstance(vp, int) or not 0 <= vp <= 65535:
+        out.append(f"vnc_port={vp!r} not 0-65535")
+    if s.get("local_touch") not in ("direct", "trackpad"):
+        out.append(f"local_touch={s.get('local_touch')!r}")
     return out
 
 
