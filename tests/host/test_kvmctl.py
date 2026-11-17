@@ -178,7 +178,7 @@ class KvmctlTest(unittest.TestCase):
         self.assertIn("typed 4 of 6", r.stdout)
 
     def test_type_stdin_and_chunks(self):
-        self.run_ctl("type", "-", "--no-wait", stdin="a" * 5000)
+        self.run_ctl("type", "-", "--no-wait", stdin="a" * 5000 + "\n")   # one trailing line break is dropped
         self.assertEqual(self.sent(), [{"t": "type", "s": "a" * 4096}, {"t": "type", "s": "a" * 904}])
 
     @unittest.skipUnless(shutil.which("node"), "node is needed to run the web client's layout function")
@@ -212,6 +212,25 @@ class KvmctlTest(unittest.TestCase):
         self.run_ctl("key", "enter", "f2", "shift+tab")
         self.assertEqual(self.sent(), [down(0x28, True), down(0x28, False), down(0x3B, True), down(0x3B, False),
                                        down(0xE1, True), down(0x2B, True), down(0x2B, False), down(0xE1, False)])
+
+    def test_interrupt_releases_and_logs_out(self):
+        e = dict(os.environ, SKVM_HOST=self.mock.host, SKVM_PASSWORD=PASSWORD)
+        p = subprocess.Popen([sys.executable, KVMCTL, "key", "shift", "--hold", "20000"], env=e,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            for _ in range(100):
+                if self.mock.events()["events"]:
+                    break
+                time.sleep(0.1)
+            self.assertEqual(self.mock.events()["events"], [{"t": "key", "u": 0xE1, "d": True}])
+            p.terminate()
+            out, errs = p.communicate(timeout=10)
+        finally:
+            if p.poll() is None:
+                p.kill()
+        self.assertEqual(p.returncode, 130, errs)
+        self.assertEqual(self.mock.events()["events"], [{"t": "key", "u": 0xE1, "d": True}, RELEASE])
+        self.assertEqual(json.loads(self.run_ctl("status", "--json").stdout)["clients"], 0)
 
     def test_key_unknown_name_sends_nothing(self):
         r = self.run_ctl("key", "ctrl+nosuch", rc=2)

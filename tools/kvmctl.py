@@ -457,7 +457,7 @@ async def cmd_status(args):
 
 async def cmd_shot(args):
     async with Kvm(args) as kvm:
-        status, _, body = await kvm.request("GET", "/snapshot.jpg")
+        status, headers, body = await kvm.request("GET", "/snapshot.jpg")
         if status == 503:
             try:
                 v = (await kvm.get_json("/api/status")).get("video") or {}
@@ -474,12 +474,17 @@ async def cmd_shot(args):
     with open(tmp, "wb") as f:
         f.write(body)
     os.replace(tmp, args.file)
-    print(f"saved {args.file}: {size[0]}x{size[1]}, {len(body)} bytes, frame age: not reported by this firmware")
+    # The firmware answers with Content-Type and Cache-Control only; a later one may add this header.
+    age = headers.get("X-Frame-Age-Ms")
+    print(f"saved {args.file}: {size[0]}x{size[1]}, {len(body)} bytes, frame age: "
+          + (f"{age} ms" if age else "not reported by this firmware"))
     return 0
 
 
 async def cmd_type(args):
     text = sys.stdin.read() if args.text == "-" else args.text
+    if args.text == "-" and text.endswith("\n"):
+        text = text[:-1]            # the newline echo or a here-document adds is not part of the text
     text = text.replace("\r\n", "\n").replace("\r", "\n")      # as the web client does
     layout = args.layout.lower()
     if layout == "us":
@@ -750,13 +755,13 @@ def build_parser():
     p.add_argument("--json", action="store_true", help="the raw /api/status JSON")
 
     p = cmd("shot", cmd_shot, "save the newest video frame as a JPEG",
-            "Save /snapshot.jpg to FILE and print its size. The firmware sends no frame age (the response has\n"
-            "only Content-Type and Cache-Control), so the age cannot be shown: on a still screen the frame\n"
-            "may be old; use wait-change to see whether anything is moving.")
+            "Save /snapshot.jpg to FILE and print its size. The frame age is printed if the response has an\n"
+            "X-Frame-Age-Ms header; today's firmware sends only Content-Type and Cache-Control, so it says\n"
+            "'not reported': on a still screen the frame may be old; use wait-change to see whether anything moves.")
     p.add_argument("file", metavar="FILE")
 
     p = cmd("type", cmd_type, "type text on the target",
-            "Type TEXT (\"-\" reads standard input) as the target's keyboard layout would produce it.\n"
+            "Type TEXT (\"-\" reads standard input, minus one trailing line break) as the target's keyboard layout would produce it.\n"
             "us sends the text as the KVM types a US keyboard; any other layout id of the web client\n"
             "(de gb fr es it pt ch be nl se no dk fi pl cz hu tr br us-intl) is turned into key steps by\n"
             "the client's own function (needs node, run from a checkout of the repository). Characters\n"
@@ -850,7 +855,7 @@ def main(argv=None):
         err(f"kvmctl: {e}")
         return e.code
     except asyncio.CancelledError:
-        err("kvmctl: interrupted; released everything")
+        err("kvmctl: interrupted")
         return 130
 
 
