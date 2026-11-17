@@ -64,12 +64,15 @@ want left 1 "direct: a 30 ms tap (shorter than a pass of the loop)"
 $C cmd "local reset" >/dev/null
 
 # ---- two fingers: scroll
-$C cmd "touch2 $((CX - 60)) $CY $((CX + 60)) $CY 0 200 600" >/dev/null; settle
-want wheelv 5 "two fingers 200 px down"; want zooms 0 "scroll is no pinch"; want left 0 "scroll is no click"
-$C cmd "touch2 $((CX - 60)) $CY $((CX + 60)) $CY -120 0 600" >/dev/null; settle
-want wheelh 3 "two fingers 120 px left"
-$C cmd "touch2 $((CX - 60)) $CY $((CX + 60)) $CY 0 -80 400" >/dev/null; settle
-want wheelv 3 "then 80 px up (5 - 2)"
+# Distances sit between notch boundaries: the view samples touch every ~30 ms and does not see
+# the first few pixels of an injected move, so an exact multiple of 40 px can come out a notch
+# short (seen on the Tab5: 200 px gave 4).
+$C cmd "touch2 $((CX - 60)) $CY $((CX + 60)) $CY 0 220 600" >/dev/null; settle
+want wheelv 5 "two fingers 220 px down"; want zooms 0 "scroll is no pinch"; want left 0 "scroll is no click"
+$C cmd "touch2 $((CX - 60)) $CY $((CX + 60)) $CY -140 0 600" >/dev/null; settle
+want wheelh 3 "two fingers 140 px left"
+$C cmd "touch2 $((CX - 60)) $CY $((CX + 60)) $CY 0 -100 400" >/dev/null; settle
+want wheelv 3 "then 100 px up (5 - 2)"
 $C cmd "local reset" >/dev/null
 $C cmd "touch2 $((CX - 60)) $CY $((CX + 60)) $CY 0 20 300" >/dev/null; settle
 want wheels 0 "two fingers 20 px: under one notch"
@@ -102,7 +105,7 @@ fresh
 want mode trackpad "the mode survives a restart of the view (setting local_touch)"
 IFS=, read -r PX PY PW PH <<<"$(info pic)"; CX=$((PX + PW / 2)); CY=$((PY + PH / 2))
 $C cmd "drag $((CX - 50)) $CY $((CX + 50)) $CY 400" >/dev/null; settle
-want relx 150 "trackpad: 100 px right x1.5"; want left 0 "trackpad: a drag is no click"; want ptr 0 "trackpad: no absolute pointer"
+within relx 142 153 "trackpad: 100 px right x1.5 (a few px unseen at the start)"; want left 0 "trackpad: a drag is no click"; want ptr 0 "trackpad: no absolute pointer"
 $C cmd "local reset" >/dev/null
 $C cmd "tap $CX $CY 80" >/dev/null; settle
 want left 1 "trackpad: a tap"; want relx 0 "trackpad: a tap moves nothing"
@@ -114,7 +117,7 @@ $C cmd "holddrag $((CX - 50)) $CY $((CX + 30)) $CY 700 300" >/dev/null; settle
 want left 1 "trackpad: hold then move"; want drags 1 "trackpad: hold then move drags"; want right 0 "trackpad: hold then move"
 within relx 60 120 "trackpad: the drag's travel (80 px less the dead zone, x1.5)"
 $C cmd "local reset" >/dev/null
-$C cmd "touch2 $((CX - 60)) $CY $((CX + 60)) $CY 0 200 600" >/dev/null; settle
+$C cmd "touch2 $((CX - 60)) $CY $((CX + 60)) $CY 0 220 600" >/dev/null; settle
 want wheelv 5 "trackpad: two fingers scroll"; want rel 0 "trackpad: scroll does not move the pointer"
 [ "$MODE0" = trackpad ] || { tap_on mode; want mode direct "mode button back to where it was"; }
 
