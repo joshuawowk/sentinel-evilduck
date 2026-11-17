@@ -274,13 +274,13 @@ def main():
         a.click = a.wrong_password = a.no_tight = a.busy = True
     try:
         run_video(a)
-        time.sleep(0.5)                     # the server frees its one client slot
+        time.sleep(2)                       # the server frees its one client slot (up to 1 s)
         if a.busy:
             run_busy(a)
-            time.sleep(0.5)
+            time.sleep(2)
         if a.no_tight:
             run_no_tight(a)
-            time.sleep(0.5)
+            time.sleep(2)
         if a.wrong_password:
             run_wrong_password(a)
     except (OSError, Closed, RuntimeError) as e:
