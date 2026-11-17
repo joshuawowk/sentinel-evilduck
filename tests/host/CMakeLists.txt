@@ -27,3 +27,20 @@ if(EDID_DECODE)
     add_test(NAME edid_conformity COMMAND ${EDID_DECODE} -c ${CMAKE_CURRENT_BINARY_DIR}/kvm_edid.bin)
     set_tests_properties(edid_conformity PROPERTIES DEPENDS test_edid)
 endif()
+
+# The no-reorder SPS rewrite, on a key frame the KVM's encoder sent (720p test card). ffmpeg,
+# when present, is the independent check: its parser must read the new field, and the
+# rewritten frame must decode to the same picture.
+add_executable(test_h264_sps test_h264_sps.c ${KVM}/h264_sps.c)
+target_include_directories(test_h264_sps PRIVATE ${KVM})
+set(KEY_IN ${CMAKE_CURRENT_LIST_DIR}/data/kvm_key_720p.h264)
+set(KEY_OUT ${CMAKE_CURRENT_BINARY_DIR}/kvm_key_720p_noreorder.h264)
+add_test(NAME test_h264_sps COMMAND test_h264_sps ${KEY_IN} ${KEY_OUT})
+find_program(FFMPEG ffmpeg)
+if(FFMPEG)
+    add_test(NAME h264_sps_ffmpeg_reads_it COMMAND sh -c
+        "${FFMPEG} -hide_banner -f h264 -i ${KEY_OUT} -c copy -bsf:v trace_headers -f null - 2>&1 | grep -E 'max_num_reorder_frames +[01]+ = 0'")
+    add_test(NAME h264_sps_same_picture COMMAND sh -c
+        "a=$(${FFMPEG} -hide_banner -loglevel error -f h264 -i ${KEY_IN} -f md5 -) && b=$(${FFMPEG} -hide_banner -loglevel error -f h264 -i ${KEY_OUT} -f md5 -) && echo $a $b && [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]")
+    set_tests_properties(h264_sps_ffmpeg_reads_it h264_sps_same_picture PROPERTIES DEPENDS test_h264_sps)
+endif()

@@ -363,12 +363,15 @@ async def h_stream(request):
     await resp.prepare(request)
     last = -1
     try:
+        # Each part's closing delimiter goes out with its JPEG, as the firmware does: a part
+        # ends only where the next delimiter starts.
+        await resp.write(b"--frame\r\n")
         while True:
             lat = m.latest
             if lat is not None and lat[0] != last:
                 last = lat[0]
-                await resp.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
-                                 + str(len(lat[1])).encode() + b"\r\n\r\n" + lat[1] + b"\r\n")
+                await resp.write(b"Content-Type: image/jpeg\r\nContent-Length: "
+                                 + str(len(lat[1])).encode() + b"\r\n\r\n" + lat[1] + b"\r\n--frame\r\n")
             await asyncio.sleep(0.5 / m.fps)
     except (ConnectionResetError, asyncio.CancelledError, RuntimeError):
         pass
