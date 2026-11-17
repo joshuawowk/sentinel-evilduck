@@ -172,7 +172,7 @@ class KvmctlTest(unittest.TestCase):
         self.assertIn("typed 20 of 20", r.stdout)
 
     def test_type_reports_skipped_characters(self):
-        r = self.run_ctl("type", "café 中")
+        r = self.run_ctl("type", "caf\u00e9 \u4e2d")
         self.assertEqual(self.sent(), [{"t": "type", "s": "caf "}])
         self.assertIn("skipped 2 characters", r.stderr)
         self.assertIn("typed 4 of 6", r.stdout)
@@ -183,7 +183,7 @@ class KvmctlTest(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("node"), "node is needed to run the web client's layout function")
     def test_type_layout(self):
-        text = "Hz?€"
+        text = "Hz?\u20ac"
         ref = subprocess.run([sys.executable, os.path.join(TOOLS, "check_layouts.py"), "--steps", "de", text],
                              capture_output=True, text=True)
         if ref.returncode:
@@ -194,7 +194,7 @@ class KvmctlTest(unittest.TestCase):
         self.assertEqual(self.sent(), [{"t": "keys", "k": want}])
         self.assertIn("layout de", r.stdout)
         self.mock.clear()
-        r = self.run_ctl("type", "a中b", "--layout", "de")      # a character no key types
+        r = self.run_ctl("type", "a\u4e2db", "--layout", "de")      # a character no key types
         self.assertEqual(self.sent(), [{"t": "keys", "k": "0400" "0500"}])
         self.assertIn("skipped 1 character", r.stderr)
         self.assertEqual(self.mock.events()["events"][-1], RELEASE)
