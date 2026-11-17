@@ -6,7 +6,7 @@
 Serves apps/kvm/web/index.html at / (gzip-encoded, read on every request so edits show
 without a restart) and cycles apps/kvm/assets/test{1,2,3}.jpg as the video source.
 
-stdout carries one JSON line per received input message (key/abs/rel/type/release/consumer/
+stdout carries one JSON line per received input message (key/abs/rel/type/keys/release/consumer/
 system), exactly as received. Everything else is logged to stderr.
 
 Settings and actions (protocol.md "Settings and actions"): GET/POST /api/settings keep the values in
@@ -64,7 +64,8 @@ SETTING_RANGES = {"h264_kbps": (200, 20000), "h264_fps": (5, 60), "h264_gop_s": 
 DEFAULT_SETTINGS = {"h264_kbps": 2000, "h264_fps": 30, "h264_gop_s": 4, "h264_max_w": 1920,
                     "cap_w": 1920, "cap_h": 1080, "cap_fps": 30, "usb_boot": "hid", "bright": 70}
 ACTIONS = ("launcher", "restart", "usb_hid", "usb_console", "local_on", "local_off")
-INPUT_TYPES = {"key", "abs", "rel", "type", "release", "consumer", "system"}
+KEYS_MAX = 512     # steps per "keys" message (KVM_KEYS_MAX in usb_dev.h)
+INPUT_TYPES = {"key", "abs", "rel", "type", "keys", "release", "consumer", "system"}
 
 
 def log(*a):
@@ -179,6 +180,14 @@ def validate(m):
     elif t == "type":
         if not isinstance(m.get("s"), str) or len(m["s"]) > 4096:
             return "type needs s (string, max 4096)"
+    elif t == "keys":
+        k = m.get("k")
+        if not isinstance(k, list) or not 1 <= len(k) <= KEYS_MAX:
+            return f"keys: k must be an array of 1 to {KEYS_MAX} steps"
+        for i, step in enumerate(k):
+            if not (isinstance(step, list) and len(step) == 2 and is_int(step[0], 0x04, 0xE7)
+                    and is_int(step[1], 0, 255)):
+                return f"keys: step {i} is not [usage 4-231, mods 0-255]"
     elif t == "consumer":
         if not is_int(m.get("u"), 0, 0xFFFF):
             return "consumer needs u"
@@ -445,6 +454,8 @@ async def on_message(m, c, d):
         err = validate(d)
         if err:
             await c.send_json({"t": "error", "msg": err})
+        elif t == "keys":
+            m.internal.append({"t": "typed", "steps": len(d["k"])})   # what the device would now type
 
 
 async def watch(m, c):

@@ -10,7 +10,8 @@ Side effects on a REAL device: one wrong login attempt (counts toward the 5-per-
 lockout, so do not run it more than a few times a minute), and, unless --skip-input is given,
 these input messages to the target: key 'a' down and up (types an 'a'), two absolute pointer
 moves (no button; the second with wheel -1 vertical, +1 horizontal), one relative move (+5,-3),
-the text "Hello, KVM!" (no line break), consumer volume-up, system "wake", and release. The 429
+the text "Hello, KVM!" (no line break), "keys" with two steps (Shift+H, I: types "Hi"), consumer
+volume-up, system "wake", and release. Malformed "keys" messages must be refused and type nothing. The 429
 lockout itself is deliberately not exercised.
 
 Settings: the checks change `bright` (the Tab5 backlight) by 5 and send rejected requests that must
@@ -428,6 +429,7 @@ async def run(base, password, skip_input, destructive=False):
             {"t": "abs", "x": 100, "y": 32767, "b": 0, "w": -1, "h": 1},
             {"t": "rel", "dx": 5, "dy": -3, "b": 0, "w": 0, "h": 0},
             {"t": "type", "s": "Hello, KVM!"},
+            {"t": "keys", "k": [[0x0B, 0x02], [0x0C, 0]]},
             {"t": "consumer", "u": 233},
             {"t": "system", "a": "wake"},
             {"t": "release"},
@@ -450,6 +452,41 @@ async def run(base, password, skip_input, destructive=False):
             report("mock received every input message intact and in order", got == sent,
                    f"sent {len(sent)}, got {len(got)}; first diff: "
                    f"{next(((a, b) for a, b in zip(sent, got) if a != b), None)}")
+
+    async def c_keys_malformed():
+        """keys: every malformed message gets {"t":"error"} and types nothing; the limit is 512 steps."""
+        conn = state["conn"]
+        if skip_input or conn.closed:
+            return report("malformed keys messages", True, "skipped (--skip-input)" if skip_input else "no connection")
+        step = [4, 0]
+        cases = {"no k": {"t": "keys"}, "k is a string": {"t": "keys", "k": "ab"}, "k is empty": {"t": "keys", "k": []},
+                 "513 steps": {"t": "keys", "k": [step] * 513}, "step is a number": {"t": "keys", "k": [4]},
+                 "step has one element": {"t": "keys", "k": [[4]]}, "step has three": {"t": "keys", "k": [[4, 0, 0]]},
+                 "usage 3": {"t": "keys", "k": [step, [3, 0]]}, "usage 232": {"t": "keys", "k": [[232, 0]]},
+                 "usage 4.5": {"t": "keys", "k": [[4.5, 0]]}, "usage is a string": {"t": "keys", "k": [["a", 0]]},
+                 "mods 256": {"t": "keys", "k": [[4, 256]]}, "mods -1": {"t": "keys", "k": [[4, -1]]},
+                 "mods is null": {"t": "keys", "k": [[4, None]]}}
+        missed = []
+        for i, (name, msg) in enumerate(cases.items()):
+            n = len(conn.of("error"))
+            await conn.send(msg)
+            await conn.send({"t": "ping", "id": 5000 + i})
+            await conn.wait_pongs({5000 + i}, 3.0)
+            if len(conn.of("error")) != n + 1:
+                missed.append(name)
+        report(f"malformed keys messages ({len(cases)} cases) each answer an error", not missed, f"no error for: {missed}")
+        if state.get("mock"):
+            async with anon.post("/mock/clear") as r:
+                r.raise_for_status()
+            top = {"t": "keys", "k": [[0x04 + i % 26, 0x02 * (i % 2)] for i in range(512)]}
+            n = len(conn.of("error"))
+            await conn.send(top)
+            await conn.send({"t": "ping", "id": 5999})
+            await conn.wait_pongs({5999}, 3.0)
+            async with anon.get("/mock/events") as r:
+                got = (await r.json())["events"]
+            report("keys with 512 steps (the limit) is accepted", len(conn.of("error")) == n and got == [top],
+                   f"errors {len(conn.of('error')) - n}, events {len(got)}")
 
     async def c_close_ws():
         if state["conn"]:
@@ -828,6 +865,7 @@ async def run(base, password, skip_input, destructive=False):
             await step("flow control", c_flow_control())
             await step("h264", c_h264())
             await step("input", c_input())
+            await step("malformed keys", c_keys_malformed())
             await step("close ws", c_close_ws())
             await step("framing", c_framing())
         await step("snapshot", c_snapshot())
