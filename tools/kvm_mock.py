@@ -29,11 +29,22 @@ H.264: at startup ffmpeg encodes the three test cards (2 s each, one GOP each) i
 is full the mock skips and, as soon as there is room again, restarts the loop from its key frame
 (the stand-in for "ask the encoder for a key frame at once"). Sequence numbers stay the source's.
 Without ffmpeg the mock runs JPEG-only and answers codec "h264" with an error message.
+
+VNC (--vnc-port N, off by default): the firmware's RFB server (apps/kvm/main/vnc.c) as far as a
+client can tell: RFB 3.8 (3.7 and 3.3 too), VNC Authentication with the password's first 8
+characters, failures counted in the same lockout as the web login, one client at a time (a second
+is refused with a reason), Tight and a JPEG quality level required, every frame one Tight JPEG
+rectangle, DesktopSize before a frame of another size (or a close without it). Input is printed
+and recorded as {"t":"vnc_key","keysym":K,"d":B} and {"t":"vnc_ptr","mask":M,"x":X,"y":Y}.
+--resize alternates the video between 1280x720 and 640x360 every 2 s, to exercise DesktopSize.
+Tools: tools/vnc_test.py, or any VNC viewer.
 """
 import argparse
 import asyncio
 import gzip
+import io
 import json
+import os
 import re
 import secrets
 import shutil
@@ -218,6 +229,17 @@ class Mock:
             log(f"H.264 disabled, running JPEG-only: {e}")
         self.frames = [p.read_bytes() for p in ASSETS]
         self.sizes = [jpeg_size(f) for f in self.frames]
+        self.small = []
+        if args.resize:
+            from PIL import Image
+            for f in self.frames:
+                im = Image.open(io.BytesIO(f))
+                out = io.BytesIO()
+                im.resize((im.width // 2, im.height // 2)).save(out, "JPEG", quality=85)
+                self.small.append(out.getvalue())
+        self.new_frame = asyncio.Event()
+        self.vnc_busy = False
+        self.vnc_writer = None          # the logged-in VNC client's stream, to drop it
         self.seq = 0
         self.latest = None          # (seq, jpeg, w, h, capture_ms)
         self.sent = []              # (monotonic, bytes) over the last 3 s, for kbps
@@ -261,6 +283,14 @@ class Mock:
                 "net": {"if": "wifi", "mode": "auto", "ip": "127.0.0.1"},
                 "eth": {"state": "none", "ip": "", "mbps": 0, "adapter": ""},
                 "clients": len(self.clients), "local": self.local}
+
+    def login_failed(self):
+        now = time.monotonic()
+        self.fails = [t for t in self.fails if now - t < LOGIN_WINDOW_S] + [now]
+        if len(self.fails) >= LOGIN_FAILS:
+            self.locked_until = now + 60
+            self.fails = []
+            log("five wrong passwords in a minute: logins blocked for a minute")
 
     # -- recording -----------------------------------------------------------
     def record(self, m):
@@ -323,10 +353,7 @@ async def h_login(request):
     except Exception:
         pw = None
     if not isinstance(pw, str) or not secrets.compare_digest(pw.encode(), m.password.encode()):
-        m.fails = [t for t in m.fails if now - t < LOGIN_WINDOW_S] + [now]
-        if len(m.fails) >= LOGIN_FAILS:
-            m.locked_until = now + 60
-            m.fails = []
+        m.login_failed()
         return json_resp({"ok": False, "error": "wrong password"}, 401)
     m.fails = []
     while len(m.sessions) >= MAX_SESSIONS:
@@ -484,8 +511,13 @@ async def video_task(app):
             i = m.seq % len(m.frames)
             w, h = m.sizes[i]
             jpeg = m.frames[i]
+            if m.small and int(m.seq / (2 * m.fps)) % 2:
+                jpeg = m.small[i]
+                w, h = jpeg_size(jpeg)
             cap_ms = int((time.monotonic() - m.t0) * 1000) & 0xFFFFFFFF
             m.latest = (m.seq, jpeg, w, h, cap_ms)
+            m.new_frame.set()
+            m.new_frame = asyncio.Event()
             pkt = struct.pack("<BBHHHII", 1, 1, w, h, 0, m.seq, cap_ms) + jpeg
             for c in list(m.clients):
                 if not c.video:
@@ -577,9 +609,17 @@ async def h_password(request):
     # Mock reading: a malformed or too-short new password is 400 before the current one is checked.
     if not 6 <= len(d["new"]) <= 64:
         return json_resp({"ok": False, "error": "new password must be 6-64 characters"}, 400)
+    # One lockout for the web login, this check and VNC, as the firmware's auth_guard.c.
+    if time.monotonic() < m.locked_until:
+        return json_resp({"ok": False, "error": "too many attempts"}, 429)
     if not secrets.compare_digest(d["old"].encode(), m.password.encode()):
+        m.login_failed()
+        await asyncio.sleep(0.5)
         return json_resp({"ok": False, "error": "wrong password"}, 403)
     m.password = d["new"]
+    if m.vnc_writer is not None:
+        log("app password changed: VNC client dropped")
+        m.vnc_writer.transport.abort()
     mine = request.cookies.get("skvm")
     for tok in [t for t in m.sessions if t != mine]:
         del m.sessions[tok]
@@ -638,6 +678,208 @@ async def h_clear(request):
     return json_resp({"ok": True})
 
 
+# ---------------------------------------------------------------- VNC (vnc.c's behaviour)
+
+VNC_ENC_MAX = 64
+VNC_MSG_LEN = {0: 19, 2: 3, 3: 9, 4: 7, 5: 5, 6: 7}
+VNC_CUT_MAX = 1024 * 1024
+
+
+def vnc_des(password, challenge):
+    """VNC Authentication: DES-ECB under the first 8 password bytes, each bit-reversed."""
+    from cryptography.hazmat.decrepit.ciphers.algorithms import TripleDES
+    from cryptography.hazmat.primitives.ciphers import Cipher, modes
+    key = bytes(int(f"{b:08b}"[::-1], 2) for b in password.encode()[:8].ljust(8, b"\0"))
+    return Cipher(TripleDES(key * 3), modes.ECB()).encryptor().update(challenge)
+
+
+def vnc_minor(v):
+    if len(v) != 12 or not v.startswith(b"RFB 003.") or v[11:] != b"\n" or not v[8:11].isdigit():
+        return -1
+    n = int(v[8:11])
+    return 8 if n >= 8 else 7 if n == 7 else 3
+
+
+def vnc_reason(head, text):
+    t = text.encode()
+    return head + struct.pack(">I", len(t)) + t
+
+
+def tight_len(n):
+    if n < 0x80:
+        return bytes([n])
+    if n < 0x4000:
+        return bytes([0x80 | (n & 0x7F), n >> 7])
+    return bytes([0x80 | (n & 0x7F), 0x80 | ((n >> 7) & 0x7F), n >> 14])
+
+
+async def vnc_client(m, reader, writer):
+    peer = writer.get_extra_info("peername")
+    rd = lambda n: asyncio.wait_for(reader.readexactly(n), 10)
+    authed = took = False
+    try:
+        writer.write(b"RFB 003.008\n")
+        minor = vnc_minor(await rd(12))
+        if minor < 0:
+            log(f"vnc {peer}: not an RFB client")
+            return
+        if m.vnc_busy:
+            log(f"vnc {peer}: refused, another client is connected")
+            writer.write(vnc_reason(b"\0" if minor >= 7 else b"\0\0\0\0", "another VNC client is connected"))
+            return
+        m.vnc_busy = took = True
+        authed = await vnc_auth(m, reader, writer, minor, rd, peer)
+        if authed:
+            m.vnc_writer = writer
+            await vnc_session(m, reader, writer, rd, peer)
+    except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError) as e:
+        log(f"vnc {peer}: {type(e).__name__}")
+    finally:
+        if authed:
+            m.internal.append({"t": "vnc_release"})     # the firmware releases every key and button
+        if took:
+            m.vnc_busy = False
+            m.vnc_writer = None
+        writer.close()
+
+
+async def vnc_auth(m, reader, writer, minor, rd, peer):
+    """True once the client is in."""
+    if minor >= 7:
+        writer.write(b"\x01\x02")
+        if (await rd(1))[0] != 2:
+            writer.write(vnc_reason(b"\0\0\0\1", "only VNC Authentication (type 2) is offered")
+                         if minor >= 8 else b"\0\0\0\1")
+            return False
+    else:
+        writer.write(b"\0\0\0\x02")
+    challenge = os.urandom(16)
+    writer.write(challenge)
+    resp = await rd(16)
+    if time.monotonic() < m.locked_until:
+        reason = "too many wrong passwords: try again in a minute"
+    elif not secrets.compare_digest(resp, vnc_des(m.password, challenge)):
+        m.login_failed()
+        await asyncio.sleep(0.5)
+        reason = "wrong password"
+    else:
+        m.fails = []
+        writer.write(b"\0\0\0\0")
+        await rd(1)                     # ClientInit
+        return True
+    log(f"vnc {peer}: {reason}")
+    writer.write(vnc_reason(b"\0\0\0\1", reason) if minor >= 8 else b"\0\0\0\1")
+    await writer.drain()
+    return False
+
+
+async def vnc_session(m, reader, writer, rd, peer):
+    st = {"w": 0, "h": 0, "enc_ok": False, "ds": False, "pending": False, "inc": True, "closing": False,
+          "frames": 0, "resizes": 0}
+    if m.latest is None:
+        await asyncio.sleep(1)
+    st["w"], st["h"] = (m.latest[2], m.latest[3]) if m.latest else (1920, 1080)
+    name = b"Sentinel KVM (mock)"
+    pf = struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+    writer.write(struct.pack(">HH", st["w"], st["h"]) + pf + struct.pack(">I", len(name)) + name)
+    log(f"vnc {peer}: connected, {st['w']}x{st['h']}")
+    wake = asyncio.Event()
+    wtask = asyncio.create_task(vnc_writer(m, writer, st, wake, peer))
+    try:
+        await vnc_reader(m, reader, rd, st, wake, peer)
+    finally:
+        st["closing"] = True
+        wake.set()
+        wtask.cancel()
+        await asyncio.gather(wtask, return_exceptions=True)
+        log(f"vnc {peer}: disconnected after {st['frames']} frames, {st['resizes']} resizes")
+
+
+async def vnc_writer(m, writer, st, wake, peer):
+    last = 0
+    force = False
+    try:
+        while not st["closing"]:
+            if not st["pending"]:
+                wake.clear()
+                await wake.wait()
+                continue
+            after = last if st["inc"] and not force else 0
+            while m.latest is None or m.latest[0] <= after:
+                ev = m.new_frame
+                try:
+                    await asyncio.wait_for(ev.wait(), 1)
+                except asyncio.TimeoutError:
+                    pass
+                if st["closing"]:
+                    return
+                after = last if st["inc"] and not force else 0
+            seq, jpeg, w, h, _ = m.latest
+            if (w, h) != (st["w"], st["h"]):
+                if not st["ds"]:
+                    log(f"vnc {peer}: the source is now {w}x{h} and the client cannot resize: closing")
+                    writer.transport.abort()
+                    return
+                st["pending"], st["inc"] = False, True
+                writer.write(struct.pack(">BxHHHHHi", 0, 1, 0, 0, w, h, -223))
+                await writer.drain()
+                st["w"], st["h"], force = w, h, True
+                st["resizes"] += 1
+                continue
+            st["pending"], st["inc"] = False, True
+            writer.write(struct.pack(">BxHHHHHi", 0, 1, 0, 0, w, h, 7) + b"\x90" + tight_len(len(jpeg)) + jpeg)
+            await writer.drain()
+            m.sent.append((time.monotonic(), len(jpeg)))
+            last, force = seq, False
+            st["frames"] += 1
+    except (ConnectionError, asyncio.CancelledError):
+        pass
+
+
+async def vnc_reader(m, reader, rd, st, wake, peer):
+    while True:
+        t = (await asyncio.wait_for(reader.readexactly(1), 600))[0]
+        n = VNC_MSG_LEN.get(t)
+        if n is None:
+            log(f"vnc {peer}: unknown message type {t}: closing")
+            return
+        b = await rd(n)
+        if t == 0:
+            if b[3] not in (16, 32) or not b[6]:
+                log(f"vnc {peer}: pixel format {b[3]} bpp: JPEG needs 16 or 32 bpp true colour")
+                return
+        elif t == 2:
+            count = struct.unpack(">H", b[1:3])[0]
+            raw = await rd(count * 4) if count else b""
+            enc = list(struct.unpack(f">{count}i", raw))[:VNC_ENC_MAX]
+            quality = [e for e in enc if -32 <= e <= -23]
+            if 7 not in enc or not quality:
+                log(f"vnc {peer}: the client must offer Tight encoding with a JPEG quality level")
+                return
+            st["ds"] = -223 in enc
+            st["enc_ok"] = True
+            log(f"vnc {peer}: encodings {enc}")
+        elif t == 3:
+            if not st["enc_ok"]:
+                log(f"vnc {peer}: update asked for before Tight and a JPEG quality were offered: closing")
+                return
+            st["inc"] = (st["inc"] if st["pending"] else True) and bool(b[0])
+            st["pending"] = True
+            wake.set()
+        elif t == 4:
+            m.record({"t": "vnc_key", "keysym": struct.unpack(">I", b[3:7])[0], "d": bool(b[0])})
+        elif t == 5:
+            mask, x, y = struct.unpack(">BHH", b)
+            m.record({"t": "vnc_ptr", "mask": mask, "x": x, "y": y})
+        elif t == 6:
+            left = struct.unpack(">I", b[3:7])[0]
+            if left > VNC_CUT_MAX:
+                log(f"vnc {peer}: clipboard text of {left} bytes: closing")
+                return
+            while left:
+                left -= len(await rd(min(left, 4096)))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--host", default="127.0.0.1")
@@ -645,6 +887,8 @@ def main():
     ap.add_argument("--password", default="test1234")
     ap.add_argument("--fps", type=float, default=10.0)
     ap.add_argument("--ffmpeg", default="ffmpeg", help="ffmpeg binary for the H.264 test stream")
+    ap.add_argument("--vnc-port", type=int, default=0, help="serve VNC (RFB) on this port; 0 = off")
+    ap.add_argument("--resize", action="store_true", help="alternate 1280x720 and 640x360 every 2 s")
     args = ap.parse_args()
     if args.fps <= 0:
         ap.error("--fps must be positive")
@@ -666,6 +910,16 @@ def main():
         web.post("/mock/clear", h_clear),
     ])
     app.on_startup.append(start_tasks)
+    if args.vnc_port:
+        async def start_vnc(app):
+            app["vnc"] = await asyncio.start_server(lambda r, w: vnc_client(app["mock"], r, w), args.host,
+                                                    args.vnc_port)
+            log(f"VNC on {args.host}:{args.vnc_port}")
+
+        async def stop_vnc(app):
+            app["vnc"].close()
+        app.on_startup.append(start_vnc)
+        app.on_cleanup.append(stop_vnc)
     app.on_cleanup.append(stop_tasks)
     log(f"Sentinel KVM mock on http://{args.host}:{args.port}/  password={args.password!r}")
     web.run_app(app, host=args.host, port=args.port, print=None, shutdown_timeout=1)
