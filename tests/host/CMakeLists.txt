@@ -48,3 +48,21 @@ if(FFMPEG)
         "a=$(${FFMPEG} -hide_banner -loglevel error -f h264 -i ${KEY_IN} -f md5 -) && b=$(${FFMPEG} -hide_banner -loglevel error -f h264 -i ${KEY_OUT} -f md5 -) && echo $a $b && [ -n \"$a\" ] && [ \"$a\" = \"$b\" ]")
     set_tests_properties(h264_sps_ffmpeg_reads_it h264_sps_same_picture PROPERTIES DEPENDS test_h264_sps)
 endif()
+
+add_executable(test_vnc_proto test_vnc_proto.c ${KVM}/vnc_proto.c ${KVM}/hid_keys.c)
+target_include_directories(test_vnc_proto PRIVATE ${KVM})
+add_test(NAME test_vnc_proto COMMAND test_vnc_proto)
+# The VNC Authentication response is checked with the same mbedTLS source the firmware
+# builds, when an ESP-IDF tree is at hand.
+set(IDF_DIR $ENV{IDF_PATH})
+if(NOT IDF_DIR)
+    set(IDF_DIR $ENV{HOME}/esp/esp-idf-v5.4.1)
+endif()
+set(MBEDTLS ${IDF_DIR}/components/mbedtls/mbedtls)
+if(EXISTS ${MBEDTLS}/library/des.c)
+    target_sources(test_vnc_proto PRIVATE ${KVM}/vnc_auth.c ${MBEDTLS}/library/des.c ${MBEDTLS}/library/platform_util.c)
+    target_include_directories(test_vnc_proto PRIVATE ${MBEDTLS}/include ${MBEDTLS}/library)
+    target_compile_definitions(test_vnc_proto PRIVATE HAVE_MBEDTLS_DES)
+    set_source_files_properties(${MBEDTLS}/library/des.c ${MBEDTLS}/library/platform_util.c
+                                PROPERTIES COMPILE_OPTIONS "-Wno-error")
+endif()
