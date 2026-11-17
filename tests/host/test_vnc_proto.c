@@ -182,14 +182,29 @@ static void test_key_events(void)
     CHECK(ev(&k, 0xFF09, 0, o) == 0);
     CHECK(ev(&k, 0xFE20, 0, o) == 1 && IS(o, 0, 0x2B, false));
     vp_keys_clear(&k);
-    /* unknown keysyms change nothing; the held table is bounded */
-    CHECK(ev(&k, 0x12345678, 1, o) == 0 && ev(&k, 0x12345678, 0, o) == 0 && k.n == 0);
+    /* Shift+7 on a non-US viewer: '/' down, Shift up, '7' up. '7' is another usage (0x24),
+     * so nothing pairs: every non-modifier key is released, Ctrl stays. */
+    ev(&k, 0xFFE3, 1, o);                           /* Control_L */
+    ev(&k, 0xFFE1, 1, o);                           /* Shift_L */
+    CHECK(ev(&k, '/', 1, o) == 3 && IS(o, 1, 0x38, true));
+    CHECK(ev(&k, 0xFFE1, 0, o) == 1 && IS(o, 0, 0xE1, false));
+    CHECK(ev(&k, '7', 0, o) == 1 && IS(o, 0, 0x38, false) && k.n == 1 && k.held[0].usage == 0xE0);
+    CHECK(ev(&k, '/', 0, o) == 0);                  /* its own up later: already released */
+    ev(&k, 0xFFE3, 0, o);
+    CHECK(k.n == 0);
+    /* an unknown keysym's up releases held keys too */
+    ev(&k, 'q', 1, o);
+    ev(&k, 'w', 1, o);
+    CHECK(ev(&k, 0x12345678, 1, o) == 0);
+    CHECK(ev(&k, 0x12345678, 0, o) == 2 && !o[0].down && !o[1].down && k.n == 0);
+    /* 16 unpaired downs cannot wedge the table: one unmatched up empties it */
     for (int i = 0; i < VP_HELD_MAX; i++) {
         CHECK(ev(&k, 0xFFBE + (uint32_t)i, 1, o) == 1);
     }
-    CHECK(ev(&k, 'z', 1, o) == 0 && k.n == VP_HELD_MAX);
-    CHECK(ev(&k, 'z', 0, o) == 0);
+    CHECK(ev(&k, 'z', 1, o) == 0 && k.n == VP_HELD_MAX);    /* full: dropped */
     CHECK(ev(&k, 0xFFBE, 0, o) == 1 && k.n == VP_HELD_MAX - 1);
+    CHECK(ev(&k, 'z', 0, o) == VP_HELD_MAX - 1 && k.n == 0);
+    CHECK(ev(&k, 'z', 1, o) == 1);                  /* typing works again */
 }
 
 static void test_pointer(void)

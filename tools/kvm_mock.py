@@ -239,6 +239,7 @@ class Mock:
                 self.small.append(out.getvalue())
         self.new_frame = asyncio.Event()
         self.vnc_busy = False
+        self.vnc_writer = None          # the logged-in VNC client's stream, to drop it
         self.seq = 0
         self.latest = None          # (seq, jpeg, w, h, capture_ms)
         self.sent = []              # (monotonic, bytes) over the last 3 s, for kbps
@@ -608,9 +609,17 @@ async def h_password(request):
     # Mock reading: a malformed or too-short new password is 400 before the current one is checked.
     if not 6 <= len(d["new"]) <= 64:
         return json_resp({"ok": False, "error": "new password must be 6-64 characters"}, 400)
+    # One lockout for the web login, this check and VNC, as the firmware's auth_guard.c.
+    if time.monotonic() < m.locked_until:
+        return json_resp({"ok": False, "error": "too many attempts"}, 429)
     if not secrets.compare_digest(d["old"].encode(), m.password.encode()):
+        m.login_failed()
+        await asyncio.sleep(0.5)
         return json_resp({"ok": False, "error": "wrong password"}, 403)
     m.password = d["new"]
+    if m.vnc_writer is not None:
+        log("app password changed: VNC client dropped")
+        m.vnc_writer.transport.abort()
     mine = request.cookies.get("skvm")
     for tok in [t for t in m.sessions if t != mine]:
         del m.sessions[tok]
@@ -721,6 +730,7 @@ async def vnc_client(m, reader, writer):
         m.vnc_busy = took = True
         authed = await vnc_auth(m, reader, writer, minor, rd, peer)
         if authed:
+            m.vnc_writer = writer
             await vnc_session(m, reader, writer, rd, peer)
     except (asyncio.IncompleteReadError, asyncio.TimeoutError, ConnectionError) as e:
         log(f"vnc {peer}: {type(e).__name__}")
@@ -729,6 +739,7 @@ async def vnc_client(m, reader, writer):
             m.internal.append({"t": "vnc_release"})     # the firmware releases every key and button
         if took:
             m.vnc_busy = False
+            m.vnc_writer = None
         writer.close()
 
 
