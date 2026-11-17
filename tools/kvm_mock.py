@@ -34,6 +34,7 @@ import argparse
 import asyncio
 import gzip
 import json
+import re
 import secrets
 import shutil
 import struct
@@ -64,7 +65,7 @@ SETTING_RANGES = {"h264_kbps": (200, 20000), "h264_fps": (5, 60), "h264_gop_s": 
 DEFAULT_SETTINGS = {"h264_kbps": 2000, "h264_fps": 30, "h264_gop_s": 4, "h264_max_w": 1920,
                     "cap_w": 1920, "cap_h": 1080, "cap_fps": 30, "usb_boot": "hid", "bright": 70}
 ACTIONS = ("launcher", "restart", "usb_hid", "usb_console", "local_on", "local_off")
-KEYS_MAX = 512     # steps per "keys" message (KVM_KEYS_MAX in usb_dev.h)
+KEYS_MAX = 4096    # steps per "keys" message (KVM_KEYS_MAX in usb_dev.h)
 INPUT_TYPES = {"key", "abs", "rel", "type", "keys", "release", "consumer", "system"}
 
 
@@ -182,12 +183,12 @@ def validate(m):
             return "type needs s (string, max 4096)"
     elif t == "keys":
         k = m.get("k")
-        if not isinstance(k, list) or not 1 <= len(k) <= KEYS_MAX:
-            return f"keys: k must be an array of 1 to {KEYS_MAX} steps"
-        for i, step in enumerate(k):
-            if not (isinstance(step, list) and len(step) == 2 and is_int(step[0], 0x04, 0xE7)
-                    and is_int(step[1], 0, 255)):
-                return f"keys: step {i} is not [usage 4-231, mods 0-255]"
+        if not isinstance(k, str) or len(k) % 4 or not 1 <= len(k) // 4 <= KEYS_MAX:
+            return f"keys: k must be 4 hex digits per step, 1 to {KEYS_MAX} steps"
+        for i in range(0, len(k), 4):
+            step = k[i:i + 4]
+            if not re.fullmatch(r"[0-9a-fA-F]{4}", step) or not 0x04 <= int(step[:2], 16) <= 0xE7:
+                return f"keys: step {i // 4} is not usage 04-e7 and mods 00-ff in hex"
     elif t == "consumer":
         if not is_int(m.get("u"), 0, 0xFFFF):
             return "consumer needs u"
@@ -455,7 +456,7 @@ async def on_message(m, c, d):
         if err:
             await c.send_json({"t": "error", "msg": err})
         elif t == "keys":
-            m.internal.append({"t": "typed", "steps": len(d["k"])})   # what the device would now type
+            m.internal.append({"t": "typed", "steps": len(d["k"]) // 4})   # what the device would now type
 
 
 async def watch(m, c):

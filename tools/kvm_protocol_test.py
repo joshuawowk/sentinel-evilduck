@@ -11,7 +11,7 @@ lockout, so do not run it more than a few times a minute), and, unless --skip-in
 these input messages to the target: key 'a' down and up (types an 'a'), two absolute pointer
 moves (no button; the second with wheel -1 vertical, +1 horizontal), one relative move (+5,-3),
 the text "Hello, KVM!" (no line break), "keys" with two steps (Shift+H, I: types "Hi"), consumer
-volume-up, system "wake", and release. Malformed "keys" messages must be refused and type nothing. The 429
+volume-up, system "wake", release, and release with stop (nothing is typing by then). Malformed "keys" messages must be refused and type nothing. The 429
 lockout itself is deliberately not exercised.
 
 Settings: the checks change `bright` (the Tab5 backlight) by 5 and send rejected requests that must
@@ -429,10 +429,11 @@ async def run(base, password, skip_input, destructive=False):
             {"t": "abs", "x": 100, "y": 32767, "b": 0, "w": -1, "h": 1},
             {"t": "rel", "dx": 5, "dy": -3, "b": 0, "w": 0, "h": 0},
             {"t": "type", "s": "Hello, KVM!"},
-            {"t": "keys", "k": [[0x0B, 0x02], [0x0C, 0]]},
+            {"t": "keys", "k": "0b020c00"},
             {"t": "consumer", "u": 233},
             {"t": "system", "a": "wake"},
             {"t": "release"},
+            {"t": "release", "stop": True},
         ]
         for m in sent:
             await conn.send(m)
@@ -454,18 +455,16 @@ async def run(base, password, skip_input, destructive=False):
                    f"{next(((a, b) for a, b in zip(sent, got) if a != b), None)}")
 
     async def c_keys_malformed():
-        """keys: every malformed message gets {"t":"error"} and types nothing; the limit is 512 steps."""
+        """keys: every malformed message gets {"t":"error"} and types nothing; the limit is 4096 steps."""
         conn = state["conn"]
         if skip_input or conn.closed:
             return report("malformed keys messages", True, "skipped (--skip-input)" if skip_input else "no connection")
-        step = [4, 0]
-        cases = {"no k": {"t": "keys"}, "k is a string": {"t": "keys", "k": "ab"}, "k is empty": {"t": "keys", "k": []},
-                 "513 steps": {"t": "keys", "k": [step] * 513}, "step is a number": {"t": "keys", "k": [4]},
-                 "step has one element": {"t": "keys", "k": [[4]]}, "step has three": {"t": "keys", "k": [[4, 0, 0]]},
-                 "usage 3": {"t": "keys", "k": [step, [3, 0]]}, "usage 232": {"t": "keys", "k": [[232, 0]]},
-                 "usage 4.5": {"t": "keys", "k": [[4.5, 0]]}, "usage is a string": {"t": "keys", "k": [["a", 0]]},
-                 "mods 256": {"t": "keys", "k": [[4, 256]]}, "mods -1": {"t": "keys", "k": [[4, -1]]},
-                 "mods is null": {"t": "keys", "k": [[4, None]]}}
+        cases = {"no k": {"t": "keys"}, "k is an array of steps": {"t": "keys", "k": [[4, 0]]}, "k is empty": {"t": "keys", "k": ""},
+                 "k is a number": {"t": "keys", "k": 4}, "4097 steps": {"t": "keys", "k": "0400" * 4097},
+                 "3 digits": {"t": "keys", "k": "040"}, "5 digits": {"t": "keys", "k": "04000"},
+                 "not hex": {"t": "keys", "k": "04zz"}, "a space inside": {"t": "keys", "k": "0400 0500"},
+                 "usage 03": {"t": "keys", "k": "04000300"}, "usage 00": {"t": "keys", "k": "0000"},
+                 "usage e8": {"t": "keys", "k": "e800"}, "k is null": {"t": "keys", "k": None}}
         missed = []
         for i, (name, msg) in enumerate(cases.items()):
             n = len(conn.of("error"))
@@ -478,14 +477,14 @@ async def run(base, password, skip_input, destructive=False):
         if state.get("mock"):
             async with anon.post("/mock/clear") as r:
                 r.raise_for_status()
-            top = {"t": "keys", "k": [[0x04 + i % 26, 0x02 * (i % 2)] for i in range(512)]}
+            top = {"t": "keys", "k": "".join("%02x%02x" % (0x04 + i % 26, 0x02 * (i % 2)) for i in range(4096))}
             n = len(conn.of("error"))
             await conn.send(top)
             await conn.send({"t": "ping", "id": 5999})
             await conn.wait_pongs({5999}, 3.0)
             async with anon.get("/mock/events") as r:
                 got = (await r.json())["events"]
-            report("keys with 512 steps (the limit) is accepted", len(conn.of("error")) == n and got == [top],
+            report("keys with 4096 steps (the limit, 16 KiB of hex) is accepted", len(conn.of("error")) == n and got == [top],
                    f"errors {len(conn.of('error')) - n}, events {len(got)}")
 
     async def c_close_ws():

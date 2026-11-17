@@ -39,12 +39,13 @@ async def main():
         r = await s.post("/api/login", json={"password": pw})
         r.raise_for_status()
         async with s.ws_connect("/ws", headers={"Origin": f"http://{ip}"}) as ws:
-            for i in range(0, len(steps), 512):          # KVM_KEYS_MAX per message
-                await ws.send_str(json.dumps({"t": "keys", "k": steps[i:i + 512]}, separators=(",", ":")))
+            for i in range(0, len(steps), 4096):         # KVM_KEYS_MAX per message, 4 hex digits a step
+                k = "".join("%02x%02x" % tuple(s) for s in steps[i:i + 4096])
+                await ws.send_str(json.dumps({"t": "keys", "k": k}, separators=(",", ":")))
             for i in range(10):                          # keep the connection alive while it types
                 await ws.send_str(json.dumps({"t": "ping", "id": i}))
                 await asyncio.sleep(1)
-            await ws.send_str('{"t":"release"}')
+            await ws.send_str('{"t":"release"}')       # plain release: must not have cut anything short
             while True:                                  # print any error the device sent
                 try:
                     m = await ws.receive(timeout=0.3)
