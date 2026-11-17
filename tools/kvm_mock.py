@@ -78,7 +78,7 @@ SETTING_RANGES = {"h264_kbps": (200, 20000), "h264_fps": (5, 60), "h264_gop_s": 
                   "cap_fps": (5, 60), "bright": (10, 100)}
 DEFAULT_SETTINGS = {"h264_kbps": 2000, "h264_fps": 30, "h264_gop_s": 4, "h264_max_w": 1920,
                     "cap_w": 1920, "cap_h": 1080, "cap_fps": 30, "usb_boot": "hid", "bright": 70,
-                    "jiggle": 0, "wol_mac": ""}
+                    "jiggle": 0, "wol_mac": "", "vnc_port": 0, "local_touch": "direct"}
 JIGGLE_RANGE = (10, 3600)   # seconds of quiet before a nudge; 0 = off
 ACTIONS = ("launcher", "restart", "usb_hid", "usb_console", "local_on", "local_off", "wol")
 KEYS_MAX = 4096    # steps per "keys" message (KVM_KEYS_MAX in usb_dev.h)
@@ -182,6 +182,12 @@ def settings_error(d):
         elif k == "wol_mac":
             if v != "" and normalise_mac(v) is None:
                 return "wol_mac must be a MAC address like aa:bb:cc:dd:ee:ff, or empty"
+        elif k == "vnc_port":
+            if not (is_int(v, 0, 0) or is_int(v, 1, 65535)):
+                return "vnc_port must be 0 or 1-65535"
+        elif k == "local_touch":
+            if v not in ("direct", "trackpad"):
+                return "local_touch must be direct or trackpad"
         elif k in SETTING_RANGES:
             lo, hi = SETTING_RANGES[k]
             if not is_int(v, lo, hi):
@@ -232,6 +238,12 @@ def validate(m):
 
 
 class Mock:
+    def vnc_peer(self):
+        """The logged-in VNC client as "ip:port", or "" (status "vnc.client")."""
+        w = self.vnc_writer
+        p = w.get_extra_info("peername") if w else None
+        return f"{p[0]}:{p[1]}" if p else ""
+
     def __init__(self, args):
         self.password = args.password
         self.fps = args.fps
@@ -262,6 +274,7 @@ class Mock:
         self.new_frame = asyncio.Event()
         self.vnc_busy = False
         self.vnc_writer = None          # the logged-in VNC client's stream, to drop it
+        self.vnc_port_live = getattr(args, "vnc_port", 0) or 0     # what status reports, as the device does
         self.seq = 0
         self.latest = None          # (seq, jpeg, w, h, capture_ms)
         self.sent = []              # (monotonic, bytes) over the last 3 s, for kbps
@@ -304,7 +317,8 @@ class Mock:
                 "wifi": {"ssid": "mock-net", "rssi": -48, "ip": "127.0.0.1"},
                 "net": {"if": "wifi", "mode": "auto", "ip": "127.0.0.1"},
                 "eth": {"state": "none", "ip": "", "mbps": 0, "adapter": ""},
-                "clients": len(self.clients), "local": self.local, "jiggle": self.settings["jiggle"]}
+                "clients": len(self.clients), "local": self.local, "jiggle": self.settings["jiggle"],
+                "vnc": {"port": self.vnc_port_live, "client": self.vnc_peer()}}
 
     def login_failed(self):
         now = time.monotonic()
