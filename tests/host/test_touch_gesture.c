@@ -431,6 +431,95 @@ static void test_trackpad(void)
     CHECK(tg_set_trackpad(&g, true, a, TG_MAX_ACTIONS) == 0);
 }
 
+/* ---- Exit */
+
+static tg_exit_t ex;
+static const tg_rect_t PAD = {-8, -8, 200, 100};
+static bool left_at;
+
+static void ex_start(void)
+{
+    tg_exit_init(&ex);
+    left_at = false;
+}
+
+/* One poll of the tracker with up to three points; true once it says leave. */
+static bool ep(uint32_t t, int n, int x0, int y0, int x1, int y1, int x2, int y2)
+{
+    tg_pt_t p[3] = {{x0, y0}, {x1, y1}, {x2, y2}};
+    bool l = tg_exit_update(&ex, PAD, t, p, n);
+    left_at |= l;
+    return l;
+}
+
+static void test_exit(void)
+{
+    /* a tap in the pad: leaves once the contact has been gone for TG_RELEASE_MS */
+    ex_start();
+    CHECK(!ep(0, 1, 70, 40, 0, 0, 0, 0) && ex.just_armed && tg_exit_lit(&ex, PAD));
+    CHECK(!ep(30, 0, 0, 0, 0, 0, 0, 0));
+    CHECK(!ep(50, 1, 72, 41, 0, 0, 0, 0));                  /* a blink of 20 ms is no lift */
+    CHECK(!ep(80, 0, 0, 0, 0, 0, 0, 0) && !ep(100, 0, 0, 0, 0, 0, 0, 0));
+    CHECK(ep(120, 0, 0, 0, 0, 0, 0, 0) && !tg_exit_lit(&ex, PAD));
+    /* the picture finger rests; a second one taps Exit: it leaves, the first is still down */
+    ex_start();
+    ep(0, 1, 600, 400, 0, 0, 0, 0);
+    CHECK(!ex.armed);
+    ep(30, 2, 600, 400, 70, 40, 0, 0);
+    CHECK(ex.just_armed);
+    for (uint32_t t = 60; t < 300; t += 30) {
+        ep(t, 2, 600, 400, 70, 40, 0, 0);
+    }
+    CHECK(!left_at);
+    ep(300, 1, 601, 401, 0, 0, 0, 0);                        /* the Exit finger is up, the other not */
+    CHECK(!left_at);
+    CHECK(ep(360, 1, 601, 401, 0, 0, 0, 0));
+    /* the controller packs its list: the survivor is point 0 whichever finger lifted first */
+    ex_start();
+    ep(0, 2, 70, 40, 600, 400, 0, 0);
+    ep(30, 2, 70, 40, 600, 400, 0, 0);
+    ep(60, 1, 600, 400, 0, 0, 0, 0);
+    CHECK(ep(120, 1, 600, 400, 0, 0, 0, 0));
+    /* the first finger on the letterbox, the second on Exit */
+    ex_start();
+    ep(0, 1, 1270, 710, 0, 0, 0, 0);
+    ep(30, 2, 1270, 710, 70, 40, 0, 0);
+    ep(60, 1, 1270, 710, 0, 0, 0, 0);
+    CHECK(!left_at && ep(120, 1, 1270, 710, 0, 0, 0, 0));
+    /* a finger that drifts into the pad, and a third contact lands elsewhere: nothing armed */
+    ex_start();
+    ep(0, 1, 300, 60, 0, 0, 0, 0);
+    ep(30, 1, 250, 60, 0, 0, 0, 0);
+    ep(60, 1, 201, 60, 0, 0, 0, 0);
+    ep(90, 2, 190, 60, 700, 500, 0, 0);                      /* drifted in; the new one is elsewhere */
+    CHECK(!ex.armed && !ex.just_armed);
+    ep(120, 0, 0, 0, 0, 0, 0, 0);
+    CHECK(!ep(240, 0, 0, 0, 0, 0, 0, 0) && !left_at);
+    /* a contact that lands in the pad but is dragged out before it lifts: no exit */
+    ex_start();
+    ep(0, 1, 100, 50, 0, 0, 0, 0);
+    for (int i = 1; i <= 10; i++) {
+        ep(30 * i, 1, 100 + 30 * i, 50, 0, 0, 0, 0);
+    }
+    ep(400, 0, 0, 0, 0, 0, 0, 0);
+    CHECK(!ep(500, 0, 0, 0, 0, 0, 0, 0) && !left_at && !ex.armed);
+    /* and one that went down outside and slid in does not arm after the fact */
+    ex_start();
+    ep(0, 1, 400, 50, 0, 0, 0, 0);
+    for (int i = 1; i <= 10; i++) {
+        ep(30 * i, 1, 400 - 30 * i, 50, 0, 0, 0, 0);
+    }
+    ep(330, 0, 0, 0, 0, 0, 0, 0);
+    CHECK(!ep(430, 0, 0, 0, 0, 0, 0, 0) && !left_at);
+    /* a key-bar finger and a button finger rest elsewhere while Exit is tapped */
+    ex_start();
+    ep(0, 2, 500, 650, 300, 40, 0, 0);
+    ep(30, 3, 500, 650, 300, 40, 70, 40);
+    CHECK(ex.just_armed);
+    ep(60, 2, 500, 650, 300, 40, 0, 0);
+    CHECK(ep(120, 2, 500, 650, 300, 40, 0, 0));
+}
+
 int main(void)
 {
     test_tap_direct();
@@ -441,5 +530,6 @@ int main(void)
     test_pinch();
     test_pan();
     test_trackpad();
+    test_exit();
     return DONE();
 }

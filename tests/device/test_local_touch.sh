@@ -157,6 +157,25 @@ want on 0 "Exit leaves with the bar open and zoomed"
 fresh; tap_on mode
 $C cmd "tap 70 40 150" >/dev/null; sleep 1
 want on 0 "Exit leaves in trackpad mode"
+# A second finger taps Exit while the first stays down, and the first lifts first; each of the
+# fingers rests on something else. The view must go, and let go of what the other held
+# (HID: no button or key left down). rest2 AX AY BX BY A_UP_MS B_UP_MS.
+fresh
+$C cmd "rest2 $CX $CY 70 40 700 200" >/dev/null; sleep 1
+want on 0 "Exit tapped by a second finger while one rests on the picture"
+fresh
+$C cmd "rest2 70 40 $CX $CY 200 700" >/dev/null; sleep 1
+want on 0 "Exit finger lifts first, the picture finger stays down (the controller's list closes up)"
+fresh; tap_on keys
+$C cmd "rest2 $(rect F1) 70 40 700 200" >/dev/null; sleep 1
+want on 0 "Exit tapped while a key bar key is held (F1 is not sent)"
+want keys 0 "the held bar key was not sent"
+fresh
+$C cmd "rest2 1275 715 70 40 700 200" >/dev/null; sleep 1
+want on 0 "Exit tapped while a finger rests on the letterbox corner"
+fresh
+$C cmd "rest2 $(rect keys) 70 40 700 200" >/dev/null; sleep 1
+want on 0 "Exit tapped while a finger rests on the Keys button"
 fresh
 [ "$(info mode)" = "$MODE0" ] || tap_on mode
 want mode "$MODE0" "the touch mode left as it was found"
