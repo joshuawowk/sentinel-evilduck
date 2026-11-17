@@ -12,6 +12,10 @@ add_executable(test_hid_keys test_hid_keys.c ${KVM}/hid_keys.c)
 target_include_directories(test_hid_keys PRIVATE ${KVM})
 add_test(NAME test_hid_keys COMMAND test_hid_keys)
 
+add_executable(test_wol_proto test_wol_proto.c ${KVM}/wol_proto.c)
+target_include_directories(test_wol_proto PRIVATE ${KVM})
+add_test(NAME test_wol_proto COMMAND test_wol_proto)
+
 add_executable(test_testcard test_testcard.c ${KVM}/testcard_draw.c)
 target_include_directories(test_testcard PRIVATE ${KVM})
 add_test(NAME test_testcard COMMAND test_testcard ${CMAKE_CURRENT_BINARY_DIR})
