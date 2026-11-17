@@ -571,6 +571,54 @@ async def run(base, password, skip_input, destructive=False):
             n = good
         report("/stream.mjpeg delivers >=2 JPEG parts within 5 s", n >= 2, f"{n} complete parts")
 
+    async def c_stream_timely():
+        # A part ends where the next delimiter starts. If the delimiter only comes with the
+        # next frame, every player shows each frame one frame late (Sentinel KVM up to
+        # v0.1.4). Time from a JPEG's last byte to its closing delimiter, against the time
+        # between frames.
+        log, buf, t0 = [], b"", time.monotonic()
+        async with http.get("/stream.mjpeg", timeout=aiohttp.ClientTimeout(total=None, sock_read=6)) as r:
+            if r.status != 200:
+                report("/stream.mjpeg closes each part with its JPEG", False, f"status {r.status}")
+                return
+            while time.monotonic() - t0 < 3:
+                try:
+                    chunk = await asyncio.wait_for(r.content.readany(), 3)
+                except asyncio.TimeoutError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                log.append((time.monotonic(), len(buf)))
+
+        def arrival(pos):
+            return next((t for t, n in log if n >= pos), None)
+
+        delays, ends, i = [], [], 0
+        while True:
+            j = buf.find(b"--frame", i)
+            h = buf.find(b"\r\n\r\n", j) if j >= 0 else -1
+            if h < 0:
+                break
+            cl = [x for x in buf[j:h].split(b"\r\n") if x.lower().startswith(b"content-length:")]
+            if not cl:
+                i = h
+                continue
+            end = h + 4 + int(cl[0].split(b":")[1])
+            nxt = buf.find(b"--frame", end)
+            if end > len(buf) or nxt < 0:
+                break
+            delays.append(arrival(nxt + 7) - arrival(end))
+            ends.append(arrival(end))
+            i = end
+        gaps = [b - a for a, b in zip(ends, ends[1:])]
+        if len(delays) < 3:
+            report("/stream.mjpeg closes each part with its JPEG", False, f"only {len(delays)} parts in 3 s")
+            return
+        d, g = sorted(delays)[len(delays) // 2], sorted(gaps)[len(gaps) // 2]
+        report("/stream.mjpeg closes each part with its JPEG (not a frame later)", d < max(0.015, g * 0.3),
+               f"delimiter {d * 1000:.0f} ms after the JPEG, frames {g * 1000:.0f} ms apart (median of {len(delays)})")
+
     # ---- logout -----------------------------------------------------------
     async def c_destructive():
         mock = state.get("mock")
@@ -784,6 +832,7 @@ async def run(base, password, skip_input, destructive=False):
             await step("framing", c_framing())
         await step("snapshot", c_snapshot())
         await step("stream", c_stream())
+        await step("stream timing", c_stream_timely())
         await step("settings", c_settings())
         await step("restore", restore_settings())
         await step("password rejections", c_password_rejections())
