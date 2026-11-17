@@ -12,6 +12,10 @@ add_executable(test_hid_keys test_hid_keys.c ${KVM}/hid_keys.c)
 target_include_directories(test_hid_keys PRIVATE ${KVM})
 add_test(NAME test_hid_keys COMMAND test_hid_keys)
 
+add_executable(test_testcard test_testcard.c ${KVM}/testcard_draw.c)
+target_include_directories(test_testcard PRIVATE ${KVM})
+add_test(NAME test_testcard COMMAND test_testcard ${CMAKE_CURRENT_BINARY_DIR})
+
 set(NET ${CMAKE_CURRENT_LIST_DIR}/../../components/sapp_net)
 add_executable(test_eth_proto test_eth_proto.c ${NET}/eth_proto.c)
 target_include_directories(test_eth_proto PRIVATE ${NET})
