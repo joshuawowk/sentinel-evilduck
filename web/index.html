@@ -1,0 +1,612 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0e1116">
+<title>Sentinel EvilDuck</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;min-height:100%}
+body{background:#0e1116;color:#d6dde8;font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%}
+button,input,textarea,select{font:inherit;color:inherit}
+button{background:#1c2430;border:1px solid #2e3a4b;border-radius:6px;padding:5px 10px;min-height:32px;cursor:pointer;white-space:nowrap}
+button:hover{background:#263243}
+button:active{background:#2f3d52}
+button.primary{background:#1f6fb2;border-color:#3b8bc4;color:#fff}
+button.danger{background:#7a2330;border-color:#b3414f;color:#fff}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid #4cc2ff;outline-offset:1px}
+@media (pointer:coarse){button{min-height:40px;padding:6px 12px}}
+input[type=text],input[type=password],input[type=number],select,textarea{background:#0e1116;border:1px solid #34425a;border-radius:6px;padding:8px 10px;font-size:16px;max-width:100%}
+input[type=color]{background:#0e1116;border:1px solid #34425a;border-radius:6px;width:56px;height:36px;padding:2px}
+input[type=checkbox]{width:20px;height:20px;accent-color:#1f6fb2}
+code,pre,textarea.mono,.mono{font-family:ui-monospace,Consolas,"Liberation Mono",monospace}
+
+/* login */
+#login{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px}
+#lf{width:100%;max-width:340px;background:#151b24;border:1px solid #2a3443;border-radius:10px;padding:24px;display:flex;flex-direction:column;gap:12px}
+#lf h1{margin:0 0 4px;font-size:20px}
+#lf p{margin:0;color:#8d9bb0}
+#lf label{display:flex;flex-direction:column;gap:4px}
+#lerr{color:#ff8a8a;min-height:1.4em}
+
+/* shell */
+#app{max-width:980px;margin:0 auto;padding:0 10px 24px}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:10px 0 6px}
+header h1{margin:0;font-size:19px}
+header .note{flex:1;min-width:200px;color:#8d9bb0;font-size:12px}
+nav{display:flex;gap:4px;border-bottom:1px solid #263041;margin-bottom:12px;overflow-x:auto}
+nav button{border:0;border-bottom:2px solid transparent;border-radius:6px 6px 0 0;background:transparent;padding:6px 14px}
+nav button[aria-selected=true]{border-bottom-color:#3b8bc4;color:#fff;background:#17202c}
+section h2{margin:0 0 8px;font-size:15px;color:#9fb0c7;font-weight:600}
+.card{background:#151b24;border:1px solid #2a3443;border-radius:10px;padding:12px;margin-bottom:12px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.row>.grow{flex:1;min-width:140px}
+.muted{color:#8d9bb0;font-size:12px}
+.msg{min-height:1.3em;font-size:13px;color:#9fb0c7;margin-top:6px}
+.msg.err{color:#ff8a8a}.msg.ok{color:#5be08a}
+
+/* dashboard */
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:14px;background:#1c2430;border:1px solid #2e3a4b;font-size:13px}
+.chip.on{background:#14402a;border-color:#2ecc71;color:#d8ffe6}
+.chip.run{background:#5a4210;border-color:#ffb454;color:#ffe9c4}
+.chip.bad{background:#4a1d25;border-color:#b3414f;color:#ffd5d9}
+.sw{display:inline-block;width:14px;height:14px;border-radius:50%;border:1px solid #4a5b75;background:#000}
+.sw.off{background:repeating-linear-gradient(45deg,#1c2430,#1c2430 3px,#34425a 3px,#34425a 5px)}
+#lasterr{color:#ffb454;font-size:13px;margin-top:8px;word-break:break-word}
+.ctl{display:flex;flex-wrap:wrap;gap:10px;align-items:stretch}
+.ctl select{flex:1;min-width:180px}
+#b-run,#b-stop{min-width:110px;min-height:56px;font-size:20px;font-weight:700;letter-spacing:.06em}
+#log{margin:0;background:#080b0f;border:1px solid #263041;border-radius:8px;padding:8px 10px;height:40vh;min-height:160px;max-height:420px;overflow:auto;font-size:12px;line-height:1.45;white-space:pre-wrap;word-break:break-word}
+
+/* lists */
+.list{display:flex;flex-direction:column;gap:6px}
+.item{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;padding:8px 10px;background:#101620;border:1px solid #232d3b;border-radius:8px}
+.item .nm{font-weight:600;word-break:break-all}
+.item .cat{font-size:11px;color:#9fb0c7;border:1px solid #34425a;border-radius:10px;padding:0 8px}
+.item .ds{flex-basis:100%;color:#8d9bb0;font-size:12px}
+.item .sp{flex:1}
+.item .btns{display:flex;gap:6px}
+#ed-body{width:100%;min-height:260px;resize:vertical;font-size:13px;line-height:1.4}
+.warn{color:#ffb454;font-size:13px}
+
+/* forms */
+.fg{display:grid;grid-template-columns:1fr auto;gap:10px 14px;align-items:center}
+.fg label small{display:block;color:#6f7f96;font-size:11px}
+.fg input[type=number]{width:120px}
+.fg input[type=text],.fg input[type=password]{width:200px}
+dl.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:0 0 10px;color:#9fb0c7;font-size:13px}
+dl.kv dd{margin:0;color:#d6dde8;word-break:break-all}
+@media (max-width:480px){.fg{grid-template-columns:1fr}.fg input[type=number],.fg input[type=text],.fg input[type=password]{width:100%}#b-run,#b-stop{flex:1}}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#263243;border:1px solid #4a5b75;border-radius:8px;padding:8px 14px;z-index:60;max-width:92%;pointer-events:none}
+#toast.err{background:#4a1d25;border-color:#b3414f}
+</style>
+</head>
+<body>
+
+<main id="login" hidden>
+  <form id="lf" autocomplete="on">
+    <h1>Sentinel EvilDuck</h1>
+    <p>Enter the device password.</p>
+    <label>Password
+      <input id="pw" type="password" autocomplete="current-password" required>
+    </label>
+    <div id="lerr" role="alert"></div>
+    <button id="lgo" class="primary" type="submit">Log in</button>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header>
+    <h1>Sentinel EvilDuck</h1>
+    <span class="note">For authorized security testing only. Use it solely on systems you own or have written permission to test.</span>
+    <button id="b-out" aria-label="Log out">Log out</button>
+  </header>
+  <nav role="tablist" aria-label="Sections">
+    <button role="tab" data-tab="dash" aria-selected="true">Dashboard</button>
+    <button role="tab" data-tab="scripts" aria-selected="false">Scripts</button>
+    <button role="tab" data-tab="lib" aria-selected="false">Library</button>
+    <button role="tab" data-tab="set" aria-selected="false">Settings</button>
+  </nav>
+
+  <section id="t-dash" role="tabpanel">
+    <div class="card">
+      <div class="chips" id="chips" role="status" aria-label="Device status">
+        <span class="chip" id="c-run">-</span>
+        <span class="chip" id="c-hid">HID -</span>
+        <span class="chip" id="c-sd">SD -</span>
+        <span class="chip" id="c-ip">-</span>
+        <span class="chip"><span class="sw off" id="c-sw"></span><span id="c-led">LED -</span></span>
+        <span class="chip bad" id="c-conn" hidden>Device unreachable</span>
+      </div>
+      <div id="lasterr" hidden></div>
+    </div>
+    <div class="card">
+      <h2>Run</h2>
+      <div class="ctl">
+        <select id="sel" aria-label="Script to run"></select>
+        <button id="b-run" class="primary" disabled>RUN</button>
+        <button id="b-stop" class="danger" disabled>STOP</button>
+      </div>
+      <form id="qf" class="row" style="margin-top:10px" autocomplete="off">
+        <input id="q" class="grow mono" type="text" placeholder="Quick command, e.g. STRING hello" aria-label="Quick DuckScript command" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button id="q-go" type="submit">Run</button>
+      </form>
+      <div class="msg" id="d-msg" role="status"></div>
+    </div>
+    <div class="card">
+      <h2>Run log</h2>
+      <pre id="log" tabindex="0" aria-label="Run log"></pre>
+    </div>
+  </section>
+
+  <section id="t-scripts" role="tabpanel" hidden>
+    <div class="card">
+      <h2>SD scripts</h2>
+      <div class="warn" id="sd-warn" hidden>No SD card. The library can still be run, but scripts cannot be saved.</div>
+      <div class="list" id="sd-list"></div>
+      <div class="muted" id="sd-empty" hidden>No scripts on the SD card.</div>
+    </div>
+    <div class="card">
+      <h2>Editor</h2>
+      <div class="row">
+        <input id="ed-name" class="grow mono" type="text" placeholder="name.txt or name.duck" aria-label="Script name" autocapitalize="off" autocorrect="off" spellcheck="false" maxlength="64">
+        <button id="ed-new">New</button>
+      </div>
+      <div class="muted" style="margin:6px 0">Saving writes the file to the SD card and needs one inserted. The name must end in .txt or .duck.</div>
+      <textarea id="ed-body" class="mono" aria-label="Script body" spellcheck="false" autocapitalize="off" autocorrect="off" wrap="off"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="ed-save" class="primary">Save to SD</button>
+        <button id="ed-run">Run this script</button>
+      </div>
+      <div class="msg" id="ed-msg" role="status"></div>
+    </div>
+  </section>
+
+  <section id="t-lib" role="tabpanel" hidden>
+    <div class="card">
+      <h2>Built-in library</h2>
+      <div class="muted" style="margin-bottom:8px">Read-only. Use Copy to editor to adjust a script and save your own version to the SD card.</div>
+      <div class="list" id="lib-list"></div>
+    </div>
+  </section>
+
+  <section id="t-set" role="tabpanel" hidden>
+    <div class="card">
+      <h2>Device</h2>
+      <dl class="kv"><dt>Hostname</dt><dd id="v-host">-</dd><dt>Wi-Fi network</dt><dd id="v-ssid">-</dd></dl>
+      <form id="sf" novalidate>
+        <div class="fg">
+          <label for="s-autorun">Autorun script<small>Name of the script to run when the device starts; empty for none</small></label>
+          <input id="s-autorun" type="text" list="dl-scripts" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <label for="s-stealth">Stealth</label><input id="s-stealth" type="checkbox">
+          <label for="s-disableLed">Disable status LED</label><input id="s-disableLed" type="checkbox">
+          <label for="s-ledColor">LED colour</label><input id="s-ledColor" type="color" value="#000000">
+          <label for="s-min">Autorun delay, minimum</label><input id="s-min" type="number" inputmode="numeric" min="0" step="1">
+          <label for="s-max">Autorun delay, maximum</label><input id="s-max" type="number" inputmode="numeric" min="0" step="1">
+          <label for="s-locale">Keyboard locale<small>Only "US" is supported for now</small></label>
+          <input id="s-locale" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8">
+        </div>
+        <datalist id="dl-scripts"></datalist>
+        <div class="row" style="margin-top:12px"><button id="s-save" class="primary" type="submit">Save settings</button></div>
+        <div class="msg" id="s-msg" role="status"></div>
+      </form>
+    </div>
+    <div class="card">
+      <h2>Change password</h2>
+      <form id="pf" novalidate>
+        <div class="fg">
+          <label for="p-old">Current password</label><input id="p-old" type="password" autocomplete="current-password">
+          <label for="p-new">New password<small>6-64 characters</small></label><input id="p-new" type="password" autocomplete="new-password">
+          <label for="p-rep">Repeat new password</label><input id="p-rep" type="password" autocomplete="new-password">
+        </div>
+        <div class="row" style="margin-top:12px"><button id="p-go" type="submit">Change password</button></div>
+        <div class="msg" id="p-msg" role="status"></div>
+      </form>
+    </div>
+  </section>
+</div>
+
+<div id="toast" role="status" aria-live="polite" hidden></div>
+
+<script>
+'use strict';
+(function () {
+var $ = function (id) { return document.getElementById(id); };
+var st = { sdReady: false, running: false, lib: [], sd: [], loaded: '', settings: null, host: '', ip: '' };
+var gen = 0, tS = 0, tL = 0, polling = false;
+var TABS = ['dash', 'scripts', 'lib', 'set'];
+
+/* ---- helpers ---- */
+function el(tag, cls, txt) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (txt !== undefined) e.textContent = txt;
+  return e;
+}
+function setText(id, v) { var e = $(id); if (e.textContent !== v) e.textContent = v; }
+function toast(msg, bad) {
+  var t = $('toast');
+  t.textContent = msg; t.className = bad ? 'err' : ''; t.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(function () { t.hidden = true; }, bad ? 5000 : 2500);
+}
+function note(id, msg, kind) {
+  var e = $(id);
+  e.textContent = msg || ''; e.className = 'msg' + (kind ? ' ' + kind : '');
+}
+function errText(e) { return (e && e.message) || 'Request failed'; }
+
+/* Two-tap confirmation: the first tap arms the button, the second (within 3 s) acts. */
+function twoStep(btn, label) {
+  if (btn._arm) { clearTimeout(btn._arm); btn._arm = 0; btn.textContent = btn._t; return true; }
+  btn._t = btn.textContent; btn.textContent = label;
+  btn._arm = setTimeout(function () { btn._arm = 0; btn.textContent = btn._t; }, 3000);
+  return false;
+}
+
+/* api(path[, body]) -> Promise<json>. POST when a body is given. A 401 drops to the login screen. */
+function api(path, body) {
+  var o = { credentials: 'same-origin', cache: 'no-store' };
+  if (body !== undefined) {
+    o.method = 'POST'; o.headers = { 'Content-Type': 'application/json' };
+    o.body = JSON.stringify(body);
+  }
+  return fetch(path, o).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (j) {
+      if (r.status === 401) { showLogin('Please log in.'); var a = new Error('Not logged in'); a.auth = true; throw a; }
+      if (!r.ok || j.ok === false) {
+        var e = new Error(j.error || ('HTTP ' + r.status));
+        e.status = r.status; throw e;
+      }
+      return j;
+    });
+  });
+}
+
+/* ---- views ---- */
+function showLogin(msg) {
+  stopPoll();
+  $('app').hidden = true; $('login').hidden = false;
+  $('lerr').textContent = msg || '';
+  $('pw').focus();
+}
+function showMain() {
+  $('login').hidden = true; $('app').hidden = false;
+  loadSettings(); loadScripts(); startPoll();
+}
+function showTab(n) {
+  TABS.forEach(function (t) {
+    $('t-' + t).hidden = t !== n;
+  });
+  document.querySelectorAll('nav button').forEach(function (b) {
+    b.setAttribute('aria-selected', b.getAttribute('data-tab') === n ? 'true' : 'false');
+  });
+  if (n === 'scripts' || n === 'lib') loadScripts();
+  if (n === 'set') loadSettings();
+}
+document.querySelectorAll('nav button').forEach(function (b) {
+  b.addEventListener('click', function () { showTab(b.getAttribute('data-tab')); });
+});
+
+/* ---- login / logout ---- */
+$('lf').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var go = $('lgo'), err = $('lerr');
+  err.textContent = ''; go.disabled = true;
+  fetch('/api/login', {
+    method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: $('pw').value })
+  }).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (j) {
+      if (r.ok && j.ok !== false) { $('pw').value = ''; showMain(); return; }
+      var m = j.error || ('Login failed (HTTP ' + r.status + ').');
+      var ra = r.headers.get('Retry-After');
+      if (r.status === 429 && ra) m += ' Retry in ' + ra + ' s.';
+      err.textContent = m;
+      if (r.status === 401) $('pw').select();
+    });
+  }).catch(function () {
+    err.textContent = 'Cannot reach the device.';
+  }).then(function () { go.disabled = false; });
+});
+$('b-out').addEventListener('click', function () {
+  api('/api/logout', {}).catch(function () {}).then(function () {
+    st.settings = null;
+    showLogin('Logged out.');
+  });
+});
+
+/* ---- polling ---- */
+function startPoll() {
+  stopPoll(); polling = true;
+  var g = gen;
+  (function ps() {
+    if (g !== gen) return;
+    var next = function () { if (g === gen) tS = setTimeout(ps, 1500); };
+    if (document.hidden) { next(); return; }
+    pollStatus().then(next, next);
+  })();
+  (function pl() {
+    if (g !== gen) return;
+    var next = function () { if (g === gen) tL = setTimeout(pl, 2000); };
+    if (document.hidden) { next(); return; }
+    loadLog().then(next, next);
+  })();
+}
+function stopPoll() { polling = false; gen++; clearTimeout(tS); clearTimeout(tL); }
+document.addEventListener('visibilitychange', function () {
+  if (polling && !document.hidden) { pollStatus().catch(function () {}); loadLog().catch(function () {}); }
+});
+
+function pollStatus() {
+  var g = gen;
+  return api('/api/status').then(function (j) {
+    if (g === gen) applyStatus(j);
+  }, function (e) {
+    if (!e.auth && g === gen) $('c-conn').hidden = false;
+  });
+}
+function chip(id, txt, cls) {
+  var e = $(id);
+  setText(id, txt);
+  var c = 'chip' + (cls ? ' ' + cls : '');
+  if (e.className !== c) e.className = c;
+}
+function applyStatus(j) {
+  $('c-conn').hidden = true;
+  st.running = !!j.running; st.sdReady = !!j.sdReady; st.ip = j.ip || '';
+  if (j.running) chip('c-run', 'Running: ' + (j.script || '?') + (j.line ? ' (line ' + j.line + ')' : ''), 'run');
+  else chip('c-run', 'Idle', '');
+  chip('c-hid', 'HID ' + (j.hid ? 'on' : 'off') + (j.attackmode ? ' (' + j.attackmode + ')' : ''), j.hid ? 'on' : '');
+  chip('c-sd', j.sdReady ? 'SD ready' : 'No SD card', j.sdReady ? 'on' : '');
+  setText('c-ip', (st.ip || 'no IP') + (st.host ? ' / ' + st.host : ''));
+  var sw = $('c-sw'), led = j.led;
+  if (typeof led === 'string' && /^#[0-9a-fA-F]{6}$/.test(led)) {
+    sw.className = 'sw'; sw.style.background = led; setText('c-led', 'LED ' + led);
+  } else {
+    sw.className = 'sw off'; sw.style.background = ''; setText('c-led', 'LED off');
+  }
+  var le = $('lasterr');
+  if (j.lastError) { le.textContent = 'Last error: ' + j.lastError; le.hidden = false; } else le.hidden = true;
+  syncButtons();
+  syncSd();
+}
+function syncButtons() {
+  $('b-run').disabled = st.running || !$('sel').value;
+  $('b-stop').disabled = !st.running;
+}
+function syncSd() {
+  $('sd-warn').hidden = st.sdReady;
+  $('ed-save').disabled = !st.sdReady;
+}
+
+function loadLog() {
+  var g = gen;
+  return api('/api/log').then(function (j) {
+    if (g !== gen) return;
+    var p = $('log'), t = j.log || '';
+    if (p.textContent === t) return;
+    var stick = p.scrollHeight - p.scrollTop - p.clientHeight < 30;
+    p.textContent = t;
+    if (stick) p.scrollTop = p.scrollHeight;
+  });
+}
+
+/* ---- run / stop / quick command ---- */
+function runNamed(name) {
+  if (!name) return;
+  note('d-msg', '');
+  api('/api/run', { name: name }).then(function () {
+    toast('Started ' + name);
+    pollStatus(); loadLog().catch(function () {});
+  }).catch(function (e) { if (!e.auth) toast(errText(e), true); });
+}
+$('b-run').addEventListener('click', function () { runNamed($('sel').value); });
+$('sel').addEventListener('change', syncButtons);
+$('b-stop').addEventListener('click', function () {
+  api('/api/stop', {}).then(function () {
+    toast('Stop requested'); pollStatus(); loadLog().catch(function () {});
+  }).catch(function (e) { if (!e.auth) toast(errText(e), true); });
+});
+$('qf').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var line = $('q').value.trim();
+  if (!line) return;
+  var go = $('q-go');
+  go.disabled = true; note('d-msg', '');
+  api('/api/send', { line: line }).then(function () {
+    note('d-msg', 'Sent: ' + line, 'ok');
+    $('q').value = '';
+    loadLog().catch(function () {});
+  }).catch(function (er) {
+    if (!er.auth) note('d-msg', errText(er), 'err');
+  }).then(function () { go.disabled = false; });
+});
+
+/* ---- scripts and library ---- */
+function loadScripts() {
+  return api('/api/scripts').then(function (j) {
+    st.lib = j.library || []; st.sd = j.sd || [];
+    if (typeof j.sdReady === 'boolean') st.sdReady = j.sdReady;
+    renderScripts();
+  }).catch(function (e) { if (!e.auth) toast('Scripts: ' + errText(e), true); });
+}
+function renderScripts() {
+  syncSd();
+  var sd = $('sd-list'), lib = $('lib-list');
+  sd.textContent = ''; lib.textContent = '';
+  $('sd-empty').hidden = st.sd.length > 0;
+  st.sd.forEach(function (n) {
+    var it = el('div', 'item');
+    it.appendChild(el('span', 'nm mono', n));
+    it.appendChild(el('span', 'sp'));
+    var b = el('span', 'btns');
+    var run = el('button', '', 'Run'), ed = el('button', '', 'Edit'), del = el('button', 'danger', 'Delete');
+    run.addEventListener('click', function () { $('sel').value = n; syncButtons(); runNamed(n); });
+    ed.addEventListener('click', function () { openInEditor(n, false); });
+    del.addEventListener('click', function () {
+      if (!twoStep(del, 'Confirm?')) return;
+      api('/api/delete', { name: n }).then(function () {
+        toast('Deleted ' + n);
+        if (st.loaded === n) st.loaded = '';
+        loadScripts();
+      }).catch(function (e) { if (!e.auth) toast(errText(e), true); });
+    });
+    b.appendChild(run); b.appendChild(ed); b.appendChild(del);
+    it.appendChild(b); sd.appendChild(it);
+  });
+  st.lib.forEach(function (s) {
+    var it = el('div', 'item');
+    it.appendChild(el('span', 'nm mono', s.name));
+    if (s.category) it.appendChild(el('span', 'cat', s.category));
+    it.appendChild(el('span', 'sp'));
+    var b = el('span', 'btns');
+    var run = el('button', '', 'Run'), cp = el('button', '', 'Copy to editor');
+    run.addEventListener('click', function () { $('sel').value = s.name; syncButtons(); runNamed(s.name); });
+    cp.addEventListener('click', function () { openInEditor(s.name, true); });
+    b.appendChild(run); b.appendChild(cp);
+    it.appendChild(b);
+    if (s.desc) it.appendChild(el('span', 'ds', s.desc));
+    lib.appendChild(it);
+  });
+  if (!st.lib.length) lib.appendChild(el('div', 'muted', 'The library is empty.'));
+  renderSelect(); renderDatalist();
+}
+function renderSelect() {
+  var sel = $('sel'), cur = sel.value;
+  sel.textContent = '';
+  var add = function (label, names) {
+    if (!names.length) return;
+    var g = document.createElement('optgroup'); g.label = label;
+    names.forEach(function (n) { var o = el('option', '', n); o.value = n; g.appendChild(o); });
+    sel.appendChild(g);
+  };
+  add('SD card', st.sd);
+  add('Library', st.lib.map(function (s) { return s.name; }));
+  if (!sel.options.length) { var o = el('option', '', 'No scripts available'); o.value = ''; sel.appendChild(o); }
+  if (cur) sel.value = cur;
+  syncButtons();
+}
+function renderDatalist() {
+  var dl = $('dl-scripts');
+  dl.textContent = '';
+  st.sd.concat(st.lib.map(function (s) { return s.name; })).forEach(function (n) {
+    var o = document.createElement('option'); o.value = n; dl.appendChild(o);
+  });
+}
+
+function validName(n) { return /^[^\/\\\0]+\.(txt|duck)$/i.test(n) && n.charAt(0) !== '.'; }
+function openInEditor(name, copy) {
+  note('ed-msg', 'Loading...');
+  api('/api/script?name=' + encodeURIComponent(name)).then(function (j) {
+    var n = j.name || name;
+    if (copy && !validName(n)) n += '.txt';
+    $('ed-name').value = n;
+    $('ed-body').value = j.body || '';
+    st.loaded = copy ? '' : n;
+    showTab('scripts');
+    note('ed-msg', copy ? 'Copied from the library. Save to keep your own version.' : 'Loaded ' + n + '.', 'ok');
+    $('ed-body').scrollIntoView({ block: 'nearest' });
+  }).catch(function (e) { if (!e.auth) note('ed-msg', errText(e), 'err'); });
+}
+$('ed-new').addEventListener('click', function () {
+  $('ed-name').value = ''; $('ed-body').value = ''; st.loaded = ''; note('ed-msg', '');
+  $('ed-name').focus();
+});
+$('ed-save').addEventListener('click', function () {
+  var n = $('ed-name').value.trim(), btn = $('ed-save');
+  if (!validName(n)) { note('ed-msg', 'Name must end in .txt or .duck and contain no slashes.', 'err'); return; }
+  if (!st.sdReady) { note('ed-msg', 'No SD card: saving is disabled.', 'err'); return; }
+  if (st.sd.indexOf(n) >= 0 && n !== st.loaded && !twoStep(btn, 'Overwrite ' + n + '?')) return;
+  btn.disabled = true;
+  api('/api/script', { name: n, content: $('ed-body').value }).then(function () {
+    st.loaded = n; note('ed-msg', 'Saved ' + n + ' to the SD card.', 'ok');
+    return loadScripts();
+  }).catch(function (e) {
+    if (!e.auth) note('ed-msg', e.status === 409 ? 'No SD card: ' + errText(e) : errText(e), 'err');
+  }).then(function () { btn.disabled = !st.sdReady; });
+});
+$('ed-run').addEventListener('click', function () {
+  var n = $('ed-name').value.trim();
+  if (st.sd.indexOf(n) < 0) { note('ed-msg', 'Save the script to the SD card first, or send single lines from the Dashboard.', 'err'); return; }
+  $('sel').value = n; syncButtons(); runNamed(n);
+});
+
+/* ---- settings ---- */
+var FIELDS = [
+  ['autorun', 's-autorun', 'text'], ['stealth', 's-stealth', 'bool'], ['disableLed', 's-disableLed', 'bool'],
+  ['ledColor', 's-ledColor', 'text'], ['autorunDelayMin', 's-min', 'int'], ['autorunDelayMax', 's-max', 'int'],
+  ['locale', 's-locale', 'text']
+];
+function loadSettings() {
+  return api('/api/settings').then(function (j) {
+    st.settings = j;
+    FIELDS.forEach(function (f) {
+      var e = $(f[1]), v = j[f[0]];
+      if (f[2] === 'bool') e.checked = !!v;
+      else e.value = (v === undefined || v === null) ? '' : String(v);
+    });
+    st.host = j.hostname || '';
+    setText('v-host', j.hostname || '-'); setText('v-ssid', j.wifiSsid || '-');
+    if (st.ip || st.host) setText('c-ip', (st.ip || 'no IP') + (st.host ? ' / ' + st.host : ''));
+  }).catch(function (e) { if (!e.auth) note('s-msg', 'Settings: ' + errText(e), 'err'); });
+}
+$('sf').addEventListener('submit', function (e) {
+  e.preventDefault();
+  if (!st.settings) { note('s-msg', 'Settings are not loaded yet.', 'err'); return; }
+  var patch = {}, n = 0, bad = '';
+  FIELDS.forEach(function (f) {
+    var el_ = $(f[1]), v, old = st.settings[f[0]];
+    if (f[2] === 'bool') v = el_.checked;
+    else if (f[2] === 'int') {
+      var s = el_.value.trim();
+      if (!/^\d+$/.test(s)) { bad = 'Delay values must be whole numbers, 0 or more.'; return; }
+      v = parseInt(s, 10);
+    } else v = el_.value.trim();
+    if (v !== old) { patch[f[0]] = v; n++; }
+  });
+  if (bad) { note('s-msg', bad, 'err'); return; }
+  var mn = parseInt($('s-min').value, 10), mx = parseInt($('s-max').value, 10);
+  if (mn > mx) { note('s-msg', 'Minimum delay cannot exceed the maximum.', 'err'); return; }
+  if (!n) { note('s-msg', 'No changes to save.'); return; }
+  var go = $('s-save');
+  go.disabled = true; note('s-msg', 'Saving...');
+  api('/api/settings', patch).then(function () {
+    note('s-msg', 'Saved: ' + Object.keys(patch).join(', ') + '.', 'ok');
+    return loadSettings();
+  }).catch(function (er) {
+    if (!er.auth) note('s-msg', errText(er), 'err');
+  }).then(function () { go.disabled = false; });
+});
+$('pf').addEventListener('submit', function (e) {
+  e.preventDefault();
+  var o = $('p-old').value, nw = $('p-new').value;
+  if (!o) { note('p-msg', 'Enter the current password.', 'err'); return; }
+  if (nw.length < 6 || nw.length > 64) { note('p-msg', 'The new password must be 6-64 characters.', 'err'); return; }
+  if (nw !== $('p-rep').value) { note('p-msg', 'The new passwords do not match.', 'err'); return; }
+  var go = $('p-go');
+  go.disabled = true; note('p-msg', 'Changing...');
+  api('/api/password', { old: o, 'new': nw }).then(function () {
+    $('p-old').value = ''; $('p-new').value = ''; $('p-rep').value = '';
+    note('p-msg', 'Password changed.', 'ok');
+  }).catch(function (er) {
+    if (!er.auth) note('p-msg', errText(er), 'err');
+  }).then(function () { go.disabled = false; });
+});
+
+/* ---- start ---- */
+fetch('/api/status', { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
+  if (r.status === 401) showLogin('');
+  else if (r.ok) showMain();
+  else showLogin('Device error (HTTP ' + r.status + ').');
+}).catch(function () { showLogin('Cannot reach the device.'); });
+})();
+</script>
+</body>
+</html>
