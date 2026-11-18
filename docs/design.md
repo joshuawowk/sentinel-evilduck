@@ -119,13 +119,38 @@ Kept: `autorun` (script name; empty = off), `stealth`, `disable_led`, `led_color
 
 ## Milestones (one PR each)
 
-1. **Skeleton + HID** — the app boots under the launcher, joins Wi-Fi, USB-C becomes a HID
-   keyboard, and the gadget's `hid`/`usb` console commands type into a target. *(this PR)*
-2. **Interpreter** — the DuckScript engine in C, `duck` console commands, attackmode, SD +
-   embedded-library storage, autorun; host unit tests.
-3. **Web UI + API** — the password-gated HTTP API and the web client, mDNS.
-4. **On-screen UI** — LVGL script picker / RUN-STOP / status, Wi-Fi screen, Esc-exits.
-5. **Docs + release** — README, user guide, obligation-checklist sign-off, size budget.
+1. **Skeleton + HID** (PR #36, done) — the app boots under the launcher, joins Wi-Fi, USB-C
+   becomes a HID keyboard, and the gadget's `hid`/`usb` console commands type into a target.
+2. **Interpreter** (PR #37, done) — the DuckScript engine in C, `duck` console commands,
+   attackmode, SD + embedded-library storage; host unit tests.
+3. **Web UI + API** (PR #38, done) — the password-gated HTTP API and the web client, mDNS.
+4. **On-screen UI** (PR #39, done) — LVGL payload picker / RUN-STOP / status, Wi-Fi screen,
+   Esc-exits.
+5. **Docs + release** (this) — README, user guide, obligation coverage, release workflow.
+
+Not yet done: **run on hardware.** The ~1.4 MB image does not fit the shared Tab5's current
+free pool; installing it needs the user to free ~1.4 MB contiguous (a `compact`, or moving one
+of their firmwares to the SD library — their call).
+
+## Obligation coverage
+
+Against the 58-item checklist in [research/original-evilduck.md](research/original-evilduck.md):
+
+- **Reproduced faithfully:** the whole DuckScript language (every command, control flow,
+  variables), the script library and SD storage model (as embedded-library + SD), run status
+  and the run log, the attack-mode HID gate and its reset-every-boot behaviour, script-name
+  safety, the key-name/combo engine, the web endpoints' *functions* (list/get/save/delete/run/
+  send/stop/status/settings/log) and the settings that still apply.
+- **Adapted for the platform** (see the sections above): authentication (Sentinel app password,
+  all surfaces), Wi-Fi (station, not SoftAP — AP-only settings dropped), the LED (on-screen),
+  the serial CLI and `/ws` terminal (Sentinel console), the web transport (clean `/api` + cookie
+  session instead of the original's mixed scheme).
+- **Deferred / dropped (conscious):** the OTA `/update` endpoint (Sentinel owns updates), USB
+  mass storage / `ATTACKMODE STORAGE` (parsed, logged unsupported), locales other than US
+  (lenient warning), and most of the original's ~50 bundled scripts (a curated ~12-payload
+  library is embedded; the rest are easy to add as SD payloads or library entries).
+- **Still to do on hardware:** end-to-end verification of HID injection, autorun, the web UI
+  and the on-screen UI on the Tab5.
 
 ## Safety & authorization
 
