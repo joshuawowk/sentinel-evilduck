@@ -15,6 +15,8 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "board.h"
+#include "gfx.h"
+#include "ui_evilduck.h"
 #include "sapp.h"
 #include "sapp_auth.h"
 #include "sapp_net.h"
@@ -32,15 +34,19 @@ static const sapp_info_t APP = {.name = "Sentinel EvilDuck", .id = "evilduck"};
 
 static void evilduck_exit(void)
 {
-    /* Give USB-C back to the console and leave the Wi-Fi network cleanly before the
+    /* Give the screen and keyboard back, and leave the Wi-Fi network cleanly, before the
      * launcher restarts into another firmware. */
+    board_backlight(0);
+    board_kbd_release();
     net_stop_for_launch();
 }
 
 void app_main(void)
 {
+    gfx_early_init();               /* creates the LVGL lock before the console (its cmds take it) */
     sapp_init(&APP);                /* first: USB PHY back to the console, NVS, settings, console */
     sapp_on_exit(evilduck_exit);
+    gfx_register_cmds();
     net_register_cmds();
     usbdev_init();                  /* early: the start-up grace counts from here; registers usb/hid/jiggle */
     attackmode_init();              /* HID on, storage off — reset every boot */
@@ -65,5 +71,20 @@ void app_main(void)
     net_mdns_start();               /* http://sentinel-evilduck.local */
     web_start();
 
-    ESP_LOGI(TAG, "Sentinel EvilDuck up (USB-C HID to target; control over Wi-Fi/console)");
+    err = board_display_init();
+    if (err == ESP_OK) {
+        board_touch_init();
+        board_kbd_start();          /* the Tab5 Keyboard: Esc leaves screens */
+        gfx_init();
+        gfx_set_rotation(cfg_get_int("rot", 1));
+        gfx_lock();
+        ui_evilduck_start();
+        gfx_unlock();
+        vTaskDelay(pdMS_TO_TICKS(120));
+        board_backlight(cfg_get_int("bright", 70));
+    } else {
+        ESP_LOGE(TAG, "display init failed: %s (console/web still available)", esp_err_to_name(err));
+    }
+
+    ESP_LOGI(TAG, "Sentinel EvilDuck up (USB-C HID to target; control over Wi-Fi/console/screen)");
 }

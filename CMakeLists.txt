@@ -12,3 +12,8 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # The project name is what Sentinel matches when a newer build is installed ("Update") and
 # what its update check compares; keep it stable.
 project(sentinel-evilduck)
+
+# Built for size, but LVGL's software renderer is what the on-screen UI waits on: -O2 for
+# that one component.
+idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
+target_compile_options(${lvgl_lib} PRIVATE -O2)

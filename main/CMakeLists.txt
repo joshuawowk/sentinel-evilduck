@@ -2,8 +2,9 @@ idf_component_register(SRCS "main.c" "usb_dev.c" "hid_keys.c"
                             "duckscript.c" "duck_vars.c" "duck_keys.c"
                             "attackmode.c" "store.c" "library.c" "duck_run.c" "cmds_duck.c"
                             "web.c" "auth_guard.c"
+                            "ui_evilduck.c" "ui_wifi.c"
                        INCLUDE_DIRS "."
-                       PRIV_REQUIRES sapp_core sapp_net tab5_board esp_timer esp_app_format esp_tinyusb usb fatfs
+                       PRIV_REQUIRES sapp_core sapp_net sapp_gfx tab5_board esp_timer esp_app_format esp_tinyusb usb fatfs
                                      esp_http_server json)
 
 # Display and log strings are cut to fit on purpose; snprintf truncation is not a bug here.
