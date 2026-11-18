@@ -26,6 +26,7 @@ import aiohttp
 
 HDR = struct.Struct("<BBHHHII")
 GAP = 0.3
+T0_EPOCH = [0.0]     # wall clock at t0, to line runs up with packet captures
 
 
 def pct(xs, p):
@@ -35,7 +36,7 @@ def pct(xs, p):
     return xs[min(len(xs) - 1, int(p / 100 * len(xs)))]
 
 
-async def watch(base, password, seconds):
+async def watch(base, password, seconds, probe_rate=0, probes=None):
     frames, pings = [], []
     jar = aiohttp.CookieJar(unsafe=True)
     timeout = aiohttp.ClientTimeout(total=None, sock_connect=10)
@@ -48,6 +49,7 @@ async def watch(base, password, seconds):
         await ws.send_str(json.dumps({"t": "video", "codec": "h264"}))
         sent = {}
         t0 = time.monotonic()
+        T0_EPOCH[0] = time.time()
 
         async def pinger():
             i = 0
@@ -57,7 +59,22 @@ async def watch(base, password, seconds):
                 i += 1
                 await asyncio.sleep(1)
 
+        async def prober():
+            # Downlink probe: UDP to a closed port on the KVM; the payload length carries the
+            # sequence number (100 + seq % 1000 bytes), so a device trace (wtrace) can time
+            # each one's arrival without the KVM listening.
+            import socket
+            host = base.split("//", 1)[-1].split("/")[0].split(":")[0]
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            i = 0
+            while True:
+                probes.append((i, time.monotonic() - t0))
+                s.sendto(b"p" * (100 + i % 1000), (host, 50998))
+                i += 1
+                await asyncio.sleep(1 / probe_rate)
+
         ptask = asyncio.create_task(pinger())
+        qtask = asyncio.create_task(prober()) if probe_rate else None
         try:
             while time.monotonic() - t0 < seconds:
                 try:
@@ -79,6 +96,8 @@ async def watch(base, password, seconds):
                     break
         finally:
             ptask.cancel()
+            if qtask:
+                qtask.cancel()
             await ws.close()
     return frames, pings, len(sent)
 
@@ -120,9 +139,18 @@ def main():
     ap.add_argument("--seconds", type=float, default=300)
     ap.add_argument("--json", help="write the summary here")
     ap.add_argument("--csv", help="write one line per frame here: t, seq, format, bytes, capture ms")
+    ap.add_argument("--probe", type=float, default=0, metavar="PER_S",
+                    help="also send this many UDP probes a second to the KVM (port 50998, for wtrace)")
     a = ap.parse_args()
-    frames, pings, lost = asyncio.run(watch(a.url.rstrip("/"), a.password, a.seconds))
+    probes = []
+    frames, pings, lost = asyncio.run(watch(a.url.rstrip("/"), a.password, a.seconds, a.probe, probes))
     s = summarise(frames, pings, lost, a.seconds)
+    s["t0_epoch"] = round(T0_EPOCH[0], 3)
+    if probes and a.csv:
+        with open(a.csv.rsplit(".", 1)[0] + "-probes.csv", "w") as f:
+            f.write("seq,t\n")
+            for q in probes:
+                f.write("%d,%.4f\n" % q)
     if a.csv:
         with open(a.csv, "w") as f:
             f.write("t,seq,format,bytes,capture_ms\n")

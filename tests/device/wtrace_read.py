@@ -25,7 +25,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tools"))
 
 REC = struct.Struct("<IBBH")
-TX, RX, SWR, SWR_ERR, SRD, SRD_ERR, TOK, REG, THR, MARK = range(1, 11)
+TX, RX, SWR, SWR_ERR, SRD, SRD_ERR, TOK, REG, THR, MARK, RXP = range(1, 12)
 
 
 def fetch(a):
@@ -113,6 +113,17 @@ def gaps(a):
             print(f"{b - g0:6.0f} {tx:4d}({ref:2d}) {len(wr):4d}({max(wr) / 1000 if wr else 0:6.1f}) "
                   f"{len(toks):5d}({moved:3d})  {thr if thr is not None else '-'}  {rx:3d}"
                   f"{' ERR %d' % werr if werr else ''}{mark}")
+        kinds = {}
+        for s in ev[bisect.bisect_left(times, g0 + 100):bisect.bisect_left(times, g1)]:
+            if s[1] == RX and not s[2] & 0x13:
+                k = "tcp" if s[2] & 0x20 else "unicast"
+                kinds[k] = kinds.get(k, 0) + 1
+            elif s[1] == RXP:
+                grp = "bcast" if s[2] & 2 else "mcast" if s[2] & 1 else "ucast"
+                ip = {1: "v4", 2: "v6"}.get((s[2] >> 2) & 3, "")
+                k = f"{grp}{ip} {'udp ' + str(s[3]) if s[2] & 0x10 else 'type %04x' % s[3]}"
+                kinds[k] = kinds.get(k, 0) + 1
+        print("   received during the gap:", ", ".join(f"{k} x{v}" for k, v in sorted(kinds.items(), key=lambda x: -x[1])))
     if not n:
         print(f"no gaps over {a.gap} s")
 
