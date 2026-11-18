@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "board.h"
 #include "gfx.h"
 #include "ui_evilduck.h"
@@ -87,4 +88,20 @@ void app_main(void)
     }
 
     ESP_LOGI(TAG, "Sentinel EvilDuck up (USB-C HID to target; control over Wi-Fi/console/screen)");
+
+    /* Autorun: if a payload is set, wait the configured delay and run it. The delay is a
+     * uniform-random value in [ar_dly_min, ar_dly_max]; when both are 0 it defaults to 8 s in
+     * stealth mode, else 3 s (matching the original EvilDuck). */
+    char autorun[64];
+    if (cfg_get_str("autorun", autorun, sizeof(autorun)) && autorun[0]) {
+        uint32_t lo = (uint32_t)cfg_get_int("ar_dly_min", 0);
+        uint32_t hi = (uint32_t)cfg_get_int("ar_dly_max", 0);
+        uint32_t delay_ms = (hi > lo) ? (lo + esp_random() % (hi - lo + 1)) : lo;
+        if (delay_ms == 0) {
+            delay_ms = cfg_get_int("stealth", 0) ? 8000 : 3000;
+        }
+        ESP_LOGI(TAG, "autorun %s in %u ms", autorun, (unsigned)delay_ms);
+        vTaskDelay(pdMS_TO_TICKS(delay_ms));
+        duck_run_start(autorun);
+    }
 }
