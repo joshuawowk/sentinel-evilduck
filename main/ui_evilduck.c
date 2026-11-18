@@ -247,7 +247,7 @@ void ui_evilduck_start(void)
     lv_obj_set_flex_grow(sp, 1);
     button(head, LV_SYMBOL_REFRESH, on_refresh, C_CARD);
     button(head, LV_SYMBOL_WIFI "  Wi-Fi", on_wifi, C_CARD);
-    button(head, LV_SYMBOL_HOME "  Launcher", on_launcher, C_CARD);
+    button(head, LV_SYMBOL_HOME "  Return to Sentinel", on_launcher, C_CARD);
 
     s_web = label(scr, "", &lv_font_montserrat_16, C_MUTED);
     /* login secret for the web UI and network console, shown as a plain value under a
