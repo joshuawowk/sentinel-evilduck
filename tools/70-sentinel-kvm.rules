@@ -1,8 +1,0 @@
-# Sentinel KVM plugged into this computer *for testing*: keep its keyboard and mouse away from
-# the desktop (libinput and X ignore them; tools/hidwatch.py reads them instead) and its
-# CDC console away from ModemManager. Do not install this on a computer you want to control.
-#
-#   sudo install -m 644 tools/70-sentinel-kvm.rules /etc/udev/rules.d/
-#   sudo udevadm control --reload
-ACTION=="add|change", SUBSYSTEM=="input", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="4004|4005", ENV{LIBINPUT_IGNORE_DEVICE}="1", ENV{ID_INPUT}="", ENV{ID_INPUT_KEYBOARD}="", ENV{ID_INPUT_KEY}="", ENV{ID_INPUT_MOUSE}="", ENV{ID_INPUT_TABLET}=""
-ACTION=="add|change", SUBSYSTEMS=="usb", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="4004|4005", ENV{ID_MM_DEVICE_IGNORE}="1"

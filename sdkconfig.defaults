@@ -140,3 +140,6 @@ CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y
 CONFIG_ESP_COREDUMP_CHECKSUM_CRC32=y
 CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=64
+
+# Sentinel update source: this app now lives in its own repo.
+CONFIG_SAPP_REPO_URL="https://github.com/joshuawowk/sentinel-evilduck"
