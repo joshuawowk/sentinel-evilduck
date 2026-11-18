@@ -24,6 +24,7 @@
 #include "store.h"
 #include "duck_run.h"
 #include "cmds_duck.h"
+#include "web.h"
 
 static const char *TAG = "evilduck";
 
@@ -61,6 +62,8 @@ void app_main(void)
     sapp_auth_password(pw, sizeof(pw));     /* make one now, so it can be shown later */
     net_start();
     netcon_start();
+    net_mdns_start();               /* http://sentinel-evilduck.local */
+    web_start();
 
     ESP_LOGI(TAG, "Sentinel EvilDuck up (USB-C HID to target; control over Wi-Fi/console)");
 }
