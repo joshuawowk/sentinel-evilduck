@@ -29,6 +29,20 @@ target_include_directories(test_kvm_view PRIVATE ${KVM})
 target_link_libraries(test_kvm_view PRIVATE m)
 add_test(NAME test_kvm_view COMMAND test_kvm_view)
 
+# EvilDuck: the DuckScript interpreter and its helpers (pure logic).
+set(ED ${CMAKE_CURRENT_LIST_DIR}/../../apps/evilduck/main)
+add_executable(test_duck_vars test_duck_vars.c ${ED}/duck_vars.c)
+target_include_directories(test_duck_vars PRIVATE ${ED})
+add_test(NAME test_duck_vars COMMAND test_duck_vars)
+
+add_executable(test_duck_keys test_duck_keys.c ${ED}/duck_keys.c ${ED}/hid_keys.c)
+target_include_directories(test_duck_keys PRIVATE ${ED})
+add_test(NAME test_duck_keys COMMAND test_duck_keys)
+
+add_executable(test_duckscript test_duckscript.c ${ED}/duckscript.c ${ED}/duck_vars.c ${ED}/duck_keys.c ${ED}/hid_keys.c)
+target_include_directories(test_duckscript PRIVATE ${ED})
+add_test(NAME test_duckscript COMMAND test_duckscript)
+
 set(NET ${CMAKE_CURRENT_LIST_DIR}/../../components/sapp_net)
 add_executable(test_eth_proto test_eth_proto.c ${NET}/eth_proto.c)
 target_include_directories(test_eth_proto PRIVATE ${NET})
