@@ -128,9 +128,14 @@ Kept: `autorun` (script name; empty = off), `stealth`, `disable_led`, `led_color
    Esc-exits.
 5. **Docs + release** (this) — README, user guide, obligation coverage, release workflow.
 
-Not yet done: **run on hardware.** The ~1.4 MB image does not fit the shared Tab5's current
-free pool; installing it needs the user to free ~1.4 MB contiguous (a `compact`, or moving one
-of their firmwares to the SD library — their call).
+**Verified on the Tab5 (2026-11-18):** installed into the pool (no app had to be shelved —
+there was ~3.9 MB free), booted as `sentinel-evilduck`, listed its embedded library, rendered
+the on-screen UI (screenshot), enumerated as a USB HID keyboard and typed an inert DuckScript
+`STRING` that `hidwatch` captured (grabbed, so nothing reached the desktop), and answered the
+web UI (`/api/login` + `/api/status`) over Wi-Fi. The test install was then removed, leaving
+the board as found. The device test is `tests/device/test_duck_hid.sh`. One cosmetic item: it
+enumerates with the KVM's USB product string ("Sentinel KVM") because it reuses `usb_dev.c`
+verbatim; parameterising that string is a small follow-up.
 
 ## Obligation coverage
 
@@ -149,8 +154,9 @@ Against the 58-item checklist in [research/original-evilduck.md](research/origin
   mass storage / `ATTACKMODE STORAGE` (parsed, logged unsupported), locales other than US
   (lenient warning), and most of the original's ~50 bundled scripts (a curated ~12-payload
   library is embedded; the rest are easy to add as SD payloads or library entries).
-- **Still to do on hardware:** end-to-end verification of HID injection, autorun, the web UI
-  and the on-screen UI on the Tab5.
+- **Verified on hardware (2026-11-18):** HID keystroke injection, the web UI and the on-screen
+  UI, via `tests/device/test_duck_hid.sh`. (Autorun is implemented and host-reasoned; a boot
+  autorun run on hardware is a quick follow-up.)
 
 ## Safety & authorization
 
