@@ -20,6 +20,10 @@
 #include "sapp_net.h"
 #include "sapp_settings.h"
 #include "usb_dev.h"
+#include "attackmode.h"
+#include "store.h"
+#include "duck_run.h"
+#include "cmds_duck.h"
 
 static const char *TAG = "evilduck";
 
@@ -38,6 +42,9 @@ void app_main(void)
     sapp_on_exit(evilduck_exit);
     net_register_cmds();
     usbdev_init();                  /* early: the start-up grace counts from here; registers usb/hid/jiggle */
+    attackmode_init();              /* HID on, storage off — reset every boot */
+    duck_run_init();
+    duck_register_cmds();           /* duck ..., attackmode ... */
 
     esp_err_t err = board_init();
     if (err != ESP_OK) {
@@ -49,6 +56,7 @@ void app_main(void)
     if (board_sd_mount() == ESP_OK) {
         sapp_sdcfg_import(BOARD_SD_MOUNT);
     }
+    store_init();                   /* SD script directory, after the card is mounted */
     char pw[65];
     sapp_auth_password(pw, sizeof(pw));     /* make one now, so it can be shown later */
     net_start();
