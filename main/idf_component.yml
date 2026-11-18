@@ -1,0 +1,5 @@
+dependencies:
+  idf: ">=5.4"
+  # USB-C as a HID keyboard (and optional CDC console) to the target (TinyUSB on the OTG FS
+  # controller). Same version as the KVM so the shared HID gadget behaves identically.
+  espressif/esp_tinyusb: "2.4.0"

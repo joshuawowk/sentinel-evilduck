@@ -1,0 +1,8 @@
+# The table of the merged image (build/sentinel-evilduck-merged.bin, tools/package_app.sh).
+# Under Sentinel Bootloader the launcher builds the partition table itself from these rows:
+# the app as ota_0, the NVS at this size, the core dump row blank (capped at 256 KiB).
+# Flashed on its own (without Sentinel) the table is used as it is.
+# Name,    Type, SubType,  Offset,   Size
+nvs,       data, nvs,      0x9000,   0x6000,
+coredump,  data, coredump, 0x10000,  0x30000,
+factory,   app,  factory,  0x40000,  0x3C0000,
