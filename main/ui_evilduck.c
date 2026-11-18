@@ -2,8 +2,8 @@
  * EvilDuck home screen. Pick a payload from the library or the SD card, then RUN it (a
  * deliberate two-step: tap to select, then RUN — a payload never fires on a stray tap).
  * Shows run status, the web address + app password for the browser UI, and buttons to the
- * Wi-Fi screen and back to the launcher. Esc on the Tab5 Keyboard closes the Wi-Fi screen or,
- * on the home screen, returns to the launcher.
+ * Wi-Fi screen and back to Sentinel. Esc on the Tab5 Keyboard closes the Wi-Fi screen or,
+ * on the home screen, returns to Sentinel.
  */
 #include <stdio.h>
 #include <string.h>

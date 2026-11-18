@@ -51,7 +51,7 @@ CONFIG_LV_BUILD_DEMOS=n
 CONFIG_LCD_DSI_ISR_IRAM_SAFE=y
 
 # A hang must end in a restart: after three crashes in a row Sentinel returns to its
-# launcher by itself, and nobody may be near the reset button.
+# Sentinel by itself, and nobody may be near the reset button.
 CONFIG_ESP_INT_WDT_TIMEOUT_MS=800
 CONFIG_ESP_TASK_WDT_TIMEOUT_S=20
 CONFIG_ESP_TASK_WDT_PANIC=y
@@ -134,7 +134,7 @@ CONFIG_WIFI_RMT_TX_BA_WIN=32
 CONFIG_WIFI_RMT_RX_BA_WIN=32
 CONFIG_LWIP_UDP_RECVMBOX_SIZE=64
 
-# Core dump to flash (ELF): survives the launcher, which a crash loop always ends in.
+# Core dump to flash (ELF): survives Sentinel, which a crash loop always ends in.
 # Read it with: sentinelctl.py coredump <id> build/sentinel-evilduck.elf
 CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y
 CONFIG_ESP_COREDUMP_DATA_FORMAT_ELF=y

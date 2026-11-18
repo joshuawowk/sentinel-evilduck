@@ -3,7 +3,7 @@
  * controller, moved onto the USB-C PHY), plus a CDC-ACM console.
  *
  * Two modes:
- *   console  USB-C is the USB-Serial-JTAG console (as under Sentinel's launcher)
+ *   console  USB-C is the USB-Serial-JTAG console (as under Sentinel)
  *   hid      USB-C is a composite USB device: boot keyboard, HID pointer (absolute and
  *            relative mouse, media keys, power keys) and a CDC-ACM console
  *

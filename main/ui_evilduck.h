@@ -1,7 +1,7 @@
 /*
  * The EvilDuck on-screen UI (Tab5 panel): a home screen to pick and run a payload, with the
- * run status, the web address + app password, and a way to the Wi-Fi screen and back to the
- * launcher. Every screen has a visible way out and Esc on the Tab5 Keyboard closes it.
+ * run status, the web address + app password, and a way to the Wi-Fi screen and back to
+ * Sentinel. Every screen has a visible way out and Esc on the Tab5 Keyboard closes it.
  */
 #pragma once
 
