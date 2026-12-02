@@ -690,7 +690,7 @@ static esp_err_t do_enter_hid(void)
         strcpy(s_str_mfr, "Sentinel");
     }
     if (!cfg_get_str("usb_product", s_str_prod, sizeof(s_str_prod)) || !s_str_prod[0]) {
-        strcpy(s_str_prod, "Sentinel KVM");
+        strcpy(s_str_prod, "Sentinel EvilDuck");
     }
     if (!cfg_get_str("usb_serial", s_str_serial, sizeof(s_str_serial)) || !s_str_serial[0]) {
         uint8_t mac[6];
@@ -699,7 +699,7 @@ static esp_err_t do_enter_hid(void)
                  mac[4], mac[5]);
     }
 
-    ESP_LOGW(TAG, "USB-C becomes the KVM's keyboard and mouse (console moves to %s)",
+    ESP_LOGW(TAG, "USB-C becomes the EvilDuck keyboard (console moves to %s)",
              s_cdc ? "the CDC port and the network" : "the network");
     vTaskDelay(pdMS_TO_TICKS(50));      /* let that line reach the USB-Serial-JTAG host */
     sapp_usb_c_to_otg();
