@@ -127,14 +127,14 @@ static void dev_led(void *ctx, int r, int g, int b)
 static bool dev_setloc(void *ctx, const char *name)
 {
     (void)ctx;
-    if (strcasecmp(name, "us") == 0) {
+    if (kvm_set_locale(name)) {
         return true;
     }
-    ESP_LOGW(TAG, "LOCALE %s not supported in this build; using US", name);
-    char msg[48];
-    snprintf(msg, sizeof(msg), "LOCALE %s unsupported, using US", name);
+    ESP_LOGW(TAG, "LOCALE %s not supported in this build; using %s", name, kvm_locale());
+    char msg[64];
+    snprintf(msg, sizeof(msg), "LOCALE %s unsupported, using %s", name, kvm_locale());
     log_push(1, msg);
-    return true;        /* lenient: keep running on the US layout */
+    return true;        /* lenient: keep running on the current layout */
 }
 
 static bool dev_hid(void *ctx)        { (void)ctx; return attackmode_hid(); }
@@ -166,6 +166,7 @@ static void duck_task(void *arg)
     snprintf(msg, sizeof(msg), "Started %s", s_script);
     log_push(0, msg);
     set_color(35, 0, 45);           /* running: dim purple */
+    kvm_set_locale("us");           /* each run starts on US until the script declares a LOCALE */
 
     char err[64] = "";
     int rc = duckscript_run(text, &DEV_IO, err, sizeof(err));
