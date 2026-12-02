@@ -1,4 +1,4 @@
-idf_component_register(SRCS "main.c" "usb_dev.c" "hid_keys.c"
+idf_component_register(SRCS "main.c" "usb_dev.c" "hid_keys.c" "hid_locale.c"
                             "duckscript.c" "duck_vars.c" "duck_keys.c"
                             "attackmode.c" "store.c" "library.c" "duck_run.c" "cmds_duck.c"
                             "web.c" "auth_guard.c"

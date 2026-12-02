@@ -63,8 +63,15 @@ void kvm_mouse_rel(uint8_t buttons, int16_t dx, int16_t dy, int8_t wheel, int8_t
 void kvm_consumer(uint16_t usage);
 /* Generic Desktop system control: 0x81 power down, 0x82 sleep, 0x83 wake up. */
 void kvm_system(uint8_t usage);
-/* Type text on a US layout. Returns the number of characters queued. */
+/* Type UTF-8 text under the active keyboard locale (see kvm_set_locale; default "us"). The locale
+ * is snapshotted now, so a later kvm_set_locale does not change text already queued. A character
+ * the locale cannot reach is skipped. Returns the number of bytes queued. */
 int kvm_type(const char *text);
+/* Set the keyboard locale for later kvm_type calls: "us","de","gb","fr","es","it" (case-
+ * insensitive). Returns false and keeps the current locale if the name is unknown. */
+bool kvm_set_locale(const char *name);
+/* The active keyboard locale name (never NULL). */
+const char *kvm_locale(void);
 /* Type n steps of (usage, mods) byte pairs, in order, each as a press with those modifiers and a
  * release: the client has done the character -> key mapping for the target's layout. A usage of
  * 0xE0-0xE7 is a modifier key on its own. At most KVM_KEYS_MAX steps. Returns the steps queued.
