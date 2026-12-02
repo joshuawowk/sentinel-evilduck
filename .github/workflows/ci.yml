@@ -1,0 +1,53 @@
+name: CI
+
+# Build the esp32p4 app and run the host tests on every push to main and every PR.
+# Modelled on sentinel-bootloader's ci.yml (same ESP-IDF v5.4.1 toolchain and the
+# idf-component-manager pin esp_hosted needs).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  host-tests:
+    name: host tests (ASan + UBSan)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run host tests
+        run: |
+          cmake -S tests/host -B build-host
+          cmake --build build-host -j
+          UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-host --output-on-failure
+      - name: Python sources compile
+        run: python3 -m py_compile tools/*.py
+
+  firmware:
+    name: Firmware (ESP-IDF v5.4.1, esp32p4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.4.1
+          target: esp32p4
+          # esp_hosted's manifest uses $CONFIG{...} rules, which need a newer component
+          # manager than the one baked into the v5.4.1 image.
+          command: >-
+            pip install --quiet "idf-component-manager==2.5.2" &&
+            idf.py build
+      - name: Own the build directory
+        run: sudo chown -R "$(id -u):$(id -g)" build
+      - name: Size headroom (Sentinel pool)
+        run: python3 tools/check_size.py .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sentinel-evilduck
+          path: |
+            build/sentinel-evilduck.bin
+            build/sentinel-evilduck.elf
+          if-no-files-found: error

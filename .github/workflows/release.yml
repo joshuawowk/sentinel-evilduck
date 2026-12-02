@@ -1,0 +1,47 @@
+name: Release
+
+# Push a tag like v0.2.3 to build and publish a release with the app image that
+# Sentinel's in-launcher Update downloads (the bare sentinel-evilduck.bin, plus the
+# .elf for debugging), matching the v0.2.1/v0.2.2 release layout.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0        # the firmware version string comes from git describe
+      - name: Host tests
+        run: |
+          cmake -S tests/host -B build-host
+          cmake --build build-host -j
+          UBSAN_OPTIONS=halt_on_error=1 ctest --test-dir build-host --output-on-failure
+      - name: Build
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.4.1
+          target: esp32p4
+          command: >-
+            pip install --quiet "idf-component-manager==2.5.2" &&
+            idf.py build
+      - name: Own the build directory
+        run: sudo chown -R "$(id -u):$(id -g)" build
+      - name: Size headroom (Sentinel pool)
+        run: python3 tools/check_size.py .
+      - name: Checksums
+        run: cd build && sha256sum sentinel-evilduck.bin > SHA256SUMS.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --generate-notes \
+            --title "Sentinel EvilDuck $GITHUB_REF_NAME" \
+            build/sentinel-evilduck.bin build/sentinel-evilduck.elf build/SHA256SUMS.txt
