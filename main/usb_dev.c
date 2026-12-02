@@ -13,6 +13,7 @@
 #include "tinyusb_cdc_acm.h"
 #include "class/hid/hid_device.h"
 #include "hid_keys.h"
+#include "hid_locale.h"
 #include "sapp.h"
 #include "sapp_console.h"
 #include "sapp_settings.h"
@@ -255,6 +256,7 @@ typedef struct {
     char *text;         /* EV_TYPE: the text; EV_KEYS: n (usage, mods) byte pairs. Freed by the task */
     uint16_t n;         /* EV_KEYS: step count */
     uint16_t gen;       /* EV_TYPE, EV_KEYS: s_release_gen when queued */
+    char loc[8];        /* EV_TYPE: keyboard locale snapshot taken when queued */
 } hid_ev_t;
 
 static QueueHandle_t s_hidq;
@@ -265,6 +267,11 @@ static uint8_t s_buttons;
  * guard, a disconnect) does not bump it: each step releases its own keys, so nothing stays held and
  * a paste must survive the user switching windows. Compared as 16 bits: only equality matters. */
 static uint32_t s_release_gen;
+
+/* Active keyboard locale, snapshotted into each EV_TYPE event when it is queued, so a LOCALE change
+ * later in the same script cannot retro-apply to text already in the queue. Set and snapshotted on
+ * the caller/script task; the HID task reads only the per-event snapshot, never this. */
+static char s_locale[8] = "us";
 
 /* Wait until the endpoint can take a report; false if the device is gone. */
 static bool wait_ready(uint8_t inst)
@@ -329,11 +336,23 @@ static void type_step(uint8_t usage, uint8_t mods)
     }
 }
 
-static void type_char(char c)
+static bool typing_goes_on(uint16_t gen);
+
+/* Type a UTF-8 string under keyboard locale `loc`, one codepoint at a time. A codepoint the locale
+ * cannot reach is skipped. Dead-accent letters cost two keystrokes. Stops between keystrokes once
+ * the typing generation moves on (a kvm_stop_typing()). */
+static void type_utf8(const char *loc, const char *text, uint16_t gen)
 {
-    uint8_t usage, mods;
-    if (hk_ascii(c, &usage, &mods)) {
-        type_step(usage, mods);
+    const char *p = text;
+    uint32_t cp;
+    int n;
+    while (*p && typing_goes_on(gen) && (n = hk_utf8_next(p, &cp)) > 0) {
+        hk_chord_t ch[2];
+        int nc = hk_locale_chords(loc, cp, ch);
+        for (int i = 0; i < nc && typing_goes_on(gen); i++) {
+            type_step(ch[i].usage, ch[i].mods);
+        }
+        p += n;
     }
 }
 
@@ -505,9 +524,7 @@ static void hid_task(void *arg)
         }
         case EV_TYPE:
             wake_if_needed();
-            for (const char *p = ev.text; *p && typing_goes_on(ev.gen); p++) {
-                type_char(*p);
-            }
+            type_utf8(ev.loc, ev.text, ev.gen);
             free(ev.text);
             break;
         case EV_KEYS:
@@ -591,8 +608,26 @@ int kvm_type(const char *text)
     }
     memcpy(ev.text, text, n + 1);
     ev.gen = (uint16_t)__atomic_load_n(&s_release_gen, __ATOMIC_RELAXED);
+    memcpy(ev.loc, s_locale, sizeof(ev.loc));
     post(&ev);
     return (int)n;
+}
+
+/* Set the keyboard locale for later typing. Returns true if the name is one we know (case-
+ * insensitive); an unknown name leaves the locale unchanged and returns false. */
+bool kvm_set_locale(const char *name)
+{
+    if (!hk_locale_known(name)) {
+        return false;
+    }
+    snprintf(s_locale, sizeof(s_locale), "%s", name);
+    return true;
+}
+
+/* The active keyboard locale name (never NULL). */
+const char *kvm_locale(void)
+{
+    return s_locale;
 }
 
 int kvm_keys(const uint8_t *steps, int n)

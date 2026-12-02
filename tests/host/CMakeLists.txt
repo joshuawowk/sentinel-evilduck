@@ -20,3 +20,7 @@ add_test(NAME test_duck_keys COMMAND test_duck_keys)
 add_executable(test_duckscript test_duckscript.c ${ED}/duckscript.c ${ED}/duck_vars.c ${ED}/duck_keys.c ${ED}/hid_keys.c)
 target_include_directories(test_duckscript PRIVATE ${ED})
 add_test(NAME test_duckscript COMMAND test_duckscript)
+
+add_executable(test_hid_locale test_hid_locale.c ${ED}/hid_locale.c ${ED}/hid_keys.c)
+target_include_directories(test_hid_locale PRIVATE ${ED})
+add_test(NAME test_hid_locale COMMAND test_hid_locale)
