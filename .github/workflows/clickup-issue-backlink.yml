@@ -1,0 +1,131 @@
+name: Post GitHub issue preview to ClickUp
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+concurrency:
+  group: clickup-issue-preview-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  write-back:
+    if: ${{ github.event.issue.user.id == 107562237 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Post issue preview on the source task
+        env:
+          CLICKUP_API_TOKEN: ${{ secrets.CLICKUP_API_TOKEN }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from urllib.error import HTTPError
+          from urllib.parse import urlencode, urlsplit
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+          workspace = '14335650'
+          home_list = '901115745994'
+          repo_field_id = '53f30b07-bf40-476f-983d-70f9b8386c41'
+          repository = os.environ['GITHUB_REPOSITORY']
+
+          with open(os.environ['GITHUB_EVENT_PATH'], encoding='utf-8') as f:
+              event = json.load(f)
+          issue = event['issue']
+          issue_url = f"https://github.com/{repository}/issues/{issue['number']}"
+          if issue.get('html_url') != issue_url or event['repository']['full_name'] != repository:
+              raise SystemExit('Unexpected issue repository or URL.')
+
+          # The native Bug automation appends a separator, task key, and task URL.
+          lines = (issue.get('body') or '').strip().splitlines()
+          if len(lines) < 3 or not re.fullmatch(r'-{3,}', lines[-3].strip()):
+              raise SystemExit('Skipped: no ClickUp automation footer.')
+          key = lines[-2].strip().upper()
+          if not re.fullmatch(r'CLKUP-[0-9]+', key):
+              raise SystemExit('Skipped: no valid ClickUp task key.')
+          task_url = urlsplit(lines[-1].strip())
+          match = re.fullmatch(r'/t/(?:14335650/)?([a-zA-Z0-9-]+)/?', task_url.path)
+          if task_url.scheme != 'https' or task_url.netloc != 'app.clickup.com' or not match:
+              raise SystemExit('Skipped: no valid ClickUp task URL.')
+
+          token = os.environ.get('CLICKUP_API_TOKEN')
+          if not token:
+              raise SystemExit('Configure the CLICKUP_API_TOKEN Actions secret first.')
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
+
+          opener = build_opener(NoRedirect())
+
+          def clickup(path, payload=None):
+              request = Request(
+                  'https://api.clickup.com/api/v2' + path,
+                  headers={'Authorization': token, 'Content-Type': 'application/json'},
+                  data=None if payload is None else json.dumps(payload).encode('utf-8'),
+              )
+              try:
+                  with opener.open(request, timeout=15) as response:
+                      raw = response.read()
+                      return json.loads(raw) if raw else None
+              except HTTPError as exc:
+                  raise SystemExit(f'ClickUp API returned HTTP {exc.code}.') from None
+
+          task = clickup(f'/task/{key}?custom_task_ids=true&team_id={workspace}')
+          task_id = str(task.get('id', ''))
+          if not re.fullmatch(r'[a-zA-Z0-9]+', task_id):
+              raise SystemExit('Unexpected native task ID from ClickUp.')
+          if (str(task.get('custom_id', '')).upper() != key
+                  or match.group(1).lower() not in {key.lower(), task_id.lower()}
+                  or str((task.get('list') or {}).get('id')) != home_list):
+              raise SystemExit('Skipped: task key, URL, and home List did not match.')
+
+          fields = {field['id']: field for field in task.get('custom_fields', [])}
+          repo = fields.get(repo_field_id, {})
+          selected = repo.get('value')
+          options = repo.get('type_config', {}).get('options', [])
+          if selected is None or not any(
+              str(option.get('name', '')).casefold() == repository.split('/', 1)[1].casefold()
+              and str(selected) in {str(option.get('id')), str(option.get('orderindex'))}
+              for option in options
+          ):
+              raise SystemExit('Skipped: task Repo does not match this repository.')
+
+          comments_path = f'/task/{task_id}/comment'
+          cursor = ''
+          seen = set()
+          for _ in range(20):
+              comments = clickup(comments_path + cursor).get('comments', [])
+              if any(
+                  row.get('comment_text', '').strip() == issue_url
+                  or any((part.get('bookmark') or {}).get('url') == issue_url
+                         for part in (row.get('comment') or []) if isinstance(part, dict))
+                  for row in comments
+              ):
+                  print('An issue URL comment already exists; no new comment posted.')
+                  raise SystemExit(0)
+              if len(comments) < 25:
+                  break
+              last = comments[-1]
+              cursor = '?' + urlencode({'start': last['date'], 'start_id': last['id']})
+              if cursor in seen:
+                  raise SystemExit('Could not verify comment history; no comment posted.')
+              seen.add(cursor)
+          else:
+              raise SystemExit('Comment history exceeded the duplicate-check limit; no comment posted.')
+
+          clickup(comments_path, {
+              'comment': [{
+                  'type': 'bookmark',
+                  'bookmark': {'service': 'custom', 'id': issue_url, 'url': issue_url},
+                  'attributes': {'body-type': 'table', 'unfurled': 'true'},
+              }],
+              'notify_all': False,
+          })
+          print('Posted the issue bookmark to the source task. Verify rendering in ClickUp.')
+          PY
