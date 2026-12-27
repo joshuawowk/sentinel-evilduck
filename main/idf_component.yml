@@ -1,5 +1,8 @@
 dependencies:
   idf: ">=5.4"
-  # USB-C as a HID keyboard (and optional CDC console) to the target (TinyUSB on the OTG FS
-  # controller). Same version as the KVM so the shared HID gadget behaves identically.
-  espressif/esp_tinyusb: "2.4.0"
+  # ESP-IDF 6 moved cJSON (json) out of IDF into the component registry; 5.4.1 has it
+  # built in as json. See main/CMakeLists.txt for the version-gated component name.
+  espressif/cjson:
+    version: "*"
+    rules:
+      - if: "idf_version >=6.0"

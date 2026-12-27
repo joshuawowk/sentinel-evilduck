@@ -1,3 +1,11 @@
+# ESP-IDF 6 moved cJSON (json) into the component registry (main/idf_component.yml);
+# 5.4.1 still has it built in as json.
+if(IDF_VERSION_MAJOR GREATER_EQUAL 6)
+    set(ed_json espressif__cjson)
+else()
+    set(ed_json json)
+endif()
+
 idf_component_register(SRCS "main.c" "usb_dev.c" "hid_keys.c" "hid_locale.c"
                             "duckscript.c" "duck_vars.c" "duck_keys.c"
                             "attackmode.c" "store.c" "library.c" "duck_run.c" "cmds_duck.c"
@@ -5,7 +13,7 @@ idf_component_register(SRCS "main.c" "usb_dev.c" "hid_keys.c" "hid_locale.c"
                             "ui_evilduck.c" "ui_wifi.c"
                        INCLUDE_DIRS "."
                        PRIV_REQUIRES sapp_core sapp_net sapp_gfx tab5_board esp_timer esp_app_format esp_tinyusb usb fatfs
-                                     esp_http_server json)
+                                     esp_http_server ${ed_json})
 
 # Display and log strings are cut to fit on purpose; snprintf truncation is not a bug here.
 target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-format-truncation)
