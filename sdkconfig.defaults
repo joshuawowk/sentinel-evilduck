@@ -143,3 +143,7 @@ CONFIG_ESP_COREDUMP_MAX_TASKS_NUM=64
 
 # Sentinel update source: this app now lives in its own repo.
 CONFIG_SAPP_REPO_URL="https://github.com/joshuawowk/sentinel-evilduck"
+
+# ESP-IDF 6 builds for P4 v3.x by default; the Tab5 is v1.x. (5.4.1 ignores it.)
+# Without this the v3.x bootloader overflows the 0x6000 reserved before the partition table.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
