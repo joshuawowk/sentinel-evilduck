@@ -46,7 +46,7 @@ jobs:
           if len(lines) < 3 or not re.fullmatch(r'-{3,}', lines[-3].strip()):
               raise SystemExit('Skipped: no ClickUp automation footer.')
           key = lines[-2].strip().upper()
-          if not re.fullmatch(r'CLKUP-[0-9]+', key):
+          if not re.fullmatch(r'SENTINEL-[0-9]+', key):
               raise SystemExit('Skipped: no valid ClickUp task key.')
           task_url = urlsplit(lines[-1].strip())
           match = re.fullmatch(r'/t/(?:14335650/)?([a-zA-Z0-9-]+)/?', task_url.path)
